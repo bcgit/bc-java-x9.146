@@ -202,6 +202,11 @@ public class X9146QtlsDemo
         algs.addElement(SignatureAndHashAlgorithm.DRAFT_mldsa44);
         algs.addElement(SignatureAndHashAlgorithm.DRAFT_mldsa65);
         algs.addElement(SignatureAndHashAlgorithm.DRAFT_mldsa87);
+        // Not in BC's defaults; without them a peer with a brainpool key (the SDK's bpool chains) finds no
+        // usable TLS 1.3 scheme (wolfSSL: "Unsupported cipher suite").
+        algs.addElement(SignatureAndHashAlgorithm.ecdsa_brainpoolP256r1tls13_sha256);
+        algs.addElement(SignatureAndHashAlgorithm.ecdsa_brainpoolP384r1tls13_sha384);
+        algs.addElement(SignatureAndHashAlgorithm.ecdsa_brainpoolP512r1tls13_sha512);
         return algs;
     }
 

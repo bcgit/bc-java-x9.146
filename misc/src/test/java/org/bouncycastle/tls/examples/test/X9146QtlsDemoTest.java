@@ -150,6 +150,29 @@ public class X9146QtlsDemoTest
         round(badServer, new String[]{ "--cks", "1" }).assertOk(1, "ecdsa_secp256r1_sha256", "-");
     }
 
+    public void testWolfSSLDialect()
+        throws Exception
+    {
+        // wolfSSL's wire form; there the server's list order decides, as in wolfSSL itself.
+        String[] w = new String[]{ "--dialect", "wolfssl" };
+        round(new String[]{ "--dialect", "wolfssl", "--cks", "3,2,1" }, new String[]{ "--dialect", "wolfssl", "--cks",
+            "3,2,1" }).assertOk(3, "ecdsa_secp256r1_sha256", "mldsa44");
+        round(new String[]{ "--dialect", "wolfssl", "--cks", "2,1" }, new String[]{ "--dialect", "wolfssl", "--cks",
+            "3,2,1" }).assertOk(2, "-", "mldsa44");
+        round(new String[]{ "--dialect", "wolfssl", "--cks", "1" }, new String[]{ "--dialect", "wolfssl", "--cks",
+            "3,2,1" }).assertOk(1, "ecdsa_secp256r1_sha256", "-");
+        // A dialect server without --cks ignores the client's list: classic handshake.
+        round(w, new String[]{ "--dialect", "wolfssl", "--cks", "3,2,1" }).assertOk(0, "ecdsa_secp256r1_sha256", "-");
+    }
+
+    public void testWolfSSLDialectCannotCarryZero()
+    {
+        Capture out = new Capture();
+        int status = X9146QtlsDemo.run(new String[]{ "client", "--trust", "x", "--dialect", "wolfssl", "--cks", "3,0" },
+            out.stream(), new PrintStream(new ByteArrayOutputStream()));
+        assertEquals(3, status);
+    }
+
     public void testUnsupportedCks()
     {
         Capture out = new Capture();
