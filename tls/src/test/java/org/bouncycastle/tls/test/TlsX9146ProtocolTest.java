@@ -712,6 +712,37 @@ public class TlsX9146ProtocolTest
             CertificateKeySelectionType.cks_chimera_hybrid, result.server.getNegotiatedCksCode());
     }
 
+    // A three-certificate chimera chain whose CAs assert keyUsage = keyCertSign | cRLSign (as every real
+    // PKI's CAs do, e.g. the x9pki-sdk trust chains) and whose EE asserts digitalSignature. The per-link
+    // native and alternate chain-signature checks must verify with the issuer key in its certificate-signing
+    // role (keyCertSign), not demand digitalSignature as a CertificateVerify does.
+    public void testChimeraChainCaKeyUsage()
+        throws Exception
+    {
+        HandshakeResult result = runX9146Handshake(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            fullChimeraCks(), fullChimeraCks()).withChimeraChain(X9146ChimeraChainUtil.Variant.CA_KEY_USAGE));
+
+        assertEquals("unexpected chain CKS (client)",
+            CertificateKeySelectionType.cks_chimera_hybrid, result.client.getNegotiatedCksCode());
+        assertEquals("unexpected chain CKS (server)",
+            CertificateKeySelectionType.cks_chimera_hybrid, result.server.getNegotiatedCksCode());
+    }
+
+    // The client-authentication leg of the same: the server validates a client chain with real CA keyUsage.
+    public void testMutualAuthChimeraChainCaKeyUsage()
+        throws Exception
+    {
+        HandshakeResult result = runX9146Handshake(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            fullChimeraCks(), fullChimeraCks())
+            .withClientAuth(fullChimeraCks())
+            .withClientChain(X9146ChimeraChainUtil.Variant.CA_KEY_USAGE));
+
+        assertEquals("unexpected client-auth CKS",
+            CertificateKeySelectionType.cks_chimera_hybrid, result.client.getNegotiatedClientCksCode());
+        assertEquals("client-auth CKS mismatch across peers",
+            result.server.getNegotiatedClientCksCode(), result.client.getNegotiatedClientCksCode());
+    }
+
     // A CLASSICAL intermediate inside a hybrid chain: no link carries an alternate signature, so the
     // alternate chain pass must skip each link (per-link extension guard, the pre-2026 NPE) while the
     // end-entity's own alternate key still signs the ExtendedCertificateVerify (CKS 3).

@@ -13,6 +13,7 @@ import java.util.Date;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.asn1.x509.SubjectAltPublicKeyInfo;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.cert.X509CertificateHolder;
@@ -65,13 +66,21 @@ class X9146ChimeraChainUtil
          * negotiated CKS uses the alternate signatures, and MUST be ignored when it does not.
          * The native signature (computed over the TBS including the rogue value) remains valid.
          */
-        BAD_ALT_SIGNATURE
+        BAD_ALT_SIGNATURE,
+        /**
+         * As FULL, but with the RFC 5280 keyUsage a real PKI asserts: keyCertSign | cRLSign on the root and
+         * intermediate, digitalSignature on the end-entity. The chain-signature checks verify with the
+         * issuer's key in its certificate-signing role, so they must accept a CA key that does NOT assert
+         * digitalSignature (the pre-fix code demanded it and rejected every such chain).
+         */
+        CA_KEY_USAGE
     }
 
     static TlsCredentialedSigner createChainCredentials(TlsContext context, Variant variant) throws Exception
     {
         BcTlsCrypto crypto = (BcTlsCrypto)context.getCrypto();
         boolean classicalIntermediate = (variant == Variant.CLASSICAL_INTERMEDIATE);
+        boolean keyUsage = (variant == Variant.CA_KEY_USAGE);
 
         KeyPair rootNative = generateEC();
         KeyPair rootAlt = generateMLDSA();
@@ -91,6 +100,10 @@ class X9146ChimeraChainUtil
         // Self-signed chimera root.
         JcaX509v3CertificateBuilder rootBuilder = builder(rootName, rootName, rootNative.getPublic());
         rootBuilder.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
+        if (keyUsage)
+        {
+            rootBuilder.addExtension(Extension.keyUsage, true, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
+        }
         rootBuilder.addExtension(Extension.subjectAltPublicKeyInfo, false, altSpki(rootAlt.getPublic()));
         X509CertificateHolder rootCert = rootBuilder.build(rootSigner, false, rootAltSigner);
 
@@ -98,6 +111,11 @@ class X9146ChimeraChainUtil
         JcaX509v3CertificateBuilder intermediateBuilder =
             builder(rootName, intermediateName, intermediateNative.getPublic());
         intermediateBuilder.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
+        if (keyUsage)
+        {
+            intermediateBuilder.addExtension(Extension.keyUsage, true,
+                new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
+        }
         X509CertificateHolder intermediateCert;
         if (classicalIntermediate)
         {
@@ -115,6 +133,10 @@ class X9146ChimeraChainUtil
         // depends on the variant.
         JcaX509v3CertificateBuilder eeBuilder = builder(intermediateName, eeName, eeNative.getPublic());
         eeBuilder.addExtension(Extension.basicConstraints, true, new BasicConstraints(false));
+        if (keyUsage)
+        {
+            eeBuilder.addExtension(Extension.keyUsage, true, new KeyUsage(KeyUsage.digitalSignature));
+        }
         eeBuilder.addExtension(Extension.subjectAltPublicKeyInfo, false, altSpki(eeAlt.getPublic()));
         X509CertificateHolder eeCert;
         if (classicalIntermediate)

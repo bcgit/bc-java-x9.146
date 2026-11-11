@@ -184,7 +184,27 @@ public class JcaTlsRawKeyCertificate
 
     public Tls13Verifier createVerifier(int signatureScheme) throws IOException
     {
-        validateKeyUsageBit(KU_DIGITAL_SIGNATURE);
+        return createVerifier(signatureScheme, KU_DIGITAL_SIGNATURE);
+    }
+
+    /**
+     * X9.146 chain checks: a verifier for a certificate signature made by this certificate's key (this
+     * certificate acting as the issuer); a keyUsage extension must assert keyCertSign (RFC 5280 sec. 4.2.1.3).
+     */
+    public Tls13Verifier createCertificateVerifier(int signatureScheme) throws IOException
+    {
+        return createVerifier(signatureScheme, KU_KEY_CERT_SIGN);
+    }
+
+    public Tls13Verifier createCertificateAltVerifier(SubjectPublicKeyInfo altKeyInfo, int signatureScheme)
+        throws IOException
+    {
+        return createAltVerifier(altKeyInfo, signatureScheme);
+    }
+
+    private Tls13Verifier createVerifier(int signatureScheme, int keyUsageBit) throws IOException
+    {
+        validateKeyUsageBit(keyUsageBit);
 
         switch (signatureScheme)
         {

@@ -5833,7 +5833,8 @@ public class TlsUtils
 
         if (checkNative && null != sigAndHashAlg)
         {
-            Tls13Verifier verifier = issuerCert.createVerifier(SignatureScheme.from(sigAndHashAlg));
+            // The issuer's key in its certificate-signing role: keyCertSign, not digitalSignature.
+            Tls13Verifier verifier = issuerCert.createCertificateVerifier(SignatureScheme.from(sigAndHashAlg));
             OutputStream output = verifier.getOutputStream();
             output.write(subjectTbs.getEncoded());
             if (!verifier.verifySignature(subjectX509.getSignature().getBytes()))
@@ -5882,7 +5883,7 @@ public class TlsUtils
                 byte[] altTbs = tbsBuilder.generatePreTBSCertificate().getEncoded();
 
                 SignatureAndHashAlgorithm altSigAndHashAlg = getCertAltSigAndHashAlg(subjectCert, issuerCert);
-                Tls13Verifier altVerifier = issuerCert.createAltVerifier(
+                Tls13Verifier altVerifier = issuerCert.createCertificateAltVerifier(
                     new SubjectPublicKeyInfo(
                         issuerAltPublicKeyInfo.getAlgorithm(),
                         issuerAltPublicKeyInfo.getSubjectAltPublicKey()),
