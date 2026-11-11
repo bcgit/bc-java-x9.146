@@ -205,15 +205,35 @@ public final class ExtendedCertificateVerify
             SignatureScheme.mldsa87 },
     };
 
+    /*
+     * Encode-only aliases: wolfSSL treats a brainpool native key as plain ECDSA here, so it sends (and
+     * expects) the same code as for the NIST curve with the same hash. Parsing always yields the NIST
+     * scheme name; the ECDSA verifier works from the certificate's key, so a brainpool key still verifies.
+     */
+    private static final int[][] WOLFSSL_HYBRID_SCHEME_ALIASES = {
+        { SignatureScheme.WOLFSSL_HYBRID_P256_MLDSA_LEVEL2, SignatureScheme.ecdsa_brainpoolP256r1tls13_sha256,
+            SignatureScheme.mldsa44 },
+        { SignatureScheme.WOLFSSL_HYBRID_P384_MLDSA_LEVEL3, SignatureScheme.ecdsa_brainpoolP384r1tls13_sha384,
+            SignatureScheme.mldsa65 },
+        { SignatureScheme.WOLFSSL_HYBRID_P521_MLDSA_LEVEL5, SignatureScheme.ecdsa_brainpoolP512r1tls13_sha512,
+            SignatureScheme.mldsa87 },
+    };
+
     /**
      * @return the wolfSSL combined hybrid SignatureScheme for a primary (native) and alternative
      *         scheme, or -1 if wolfSSL defines none for the pair.
      */
     public static int getWolfSSLHybridScheme(int primaryScheme, int altScheme)
     {
-        for (int i = 0; i < WOLFSSL_HYBRID_SCHEMES.length; ++i)
+        int scheme = findWolfSSLHybridScheme(WOLFSSL_HYBRID_SCHEMES, primaryScheme, altScheme);
+        return scheme >= 0 ? scheme : findWolfSSLHybridScheme(WOLFSSL_HYBRID_SCHEME_ALIASES, primaryScheme, altScheme);
+    }
+
+    private static int findWolfSSLHybridScheme(int[][] table, int primaryScheme, int altScheme)
+    {
+        for (int i = 0; i < table.length; ++i)
         {
-            int[] entry = WOLFSSL_HYBRID_SCHEMES[i];
+            int[] entry = table[i];
             if (entry[1] == primaryScheme && entry[2] == altScheme)
             {
                 return entry[0];
