@@ -760,6 +760,48 @@ public class TlsX9146ProtocolTest
             CertificateKeySelectionType.cks_chimera_native, result.server.getNegotiatedCksCode());
     }
 
+    // The chain a real PKI issues (and the shape of every x9pki-sdk trust chain): the CA certificates
+    // assert KeyUsage keyCertSign|cRLSign and NOT digitalSignature. The per-link checks verify
+    // certificate signatures, so under CKS 3 (native AND alternate pass) the handshake must complete --
+    // it used to fail with certificate_unknown "KeyUsage does not allow digital signatures", because the
+    // issuer's verifiers were obtained through the end-entity CertificateVerify path.
+    public void testChimeraChainCAKeyUsage()
+        throws Exception
+    {
+        HandshakeResult result = runX9146Handshake(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            fullChimeraCks(), fullChimeraCks()).withChimeraChain(X9146ChimeraChainUtil.Variant.CA_KEY_USAGE));
+
+        assertEquals("unexpected chain CKS (client)",
+            CertificateKeySelectionType.cks_chimera_hybrid, result.client.getNegotiatedCksCode());
+        assertEquals("unexpected chain CKS (server)",
+            CertificateKeySelectionType.cks_chimera_hybrid, result.server.getNegotiatedCksCode());
+    }
+
+    // The same chain on the client-authentication leg, where the SERVER runs the per-link checks.
+    public void testMutualAuthChimeraChainCAKeyUsage()
+        throws Exception
+    {
+        HandshakeResult result = runX9146Handshake(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            fullChimeraCks(), fullChimeraCks())
+            .withClientAuth(fullChimeraCks())
+            .withClientChain(X9146ChimeraChainUtil.Variant.CA_KEY_USAGE));
+
+        assertEquals("unexpected client-auth CKS",
+            CertificateKeySelectionType.cks_chimera_hybrid, result.client.getNegotiatedClientCksCode());
+    }
+
+    // Negative row for the above (RFC 5280 sec. 4.2.1.3): an issuer whose KeyUsage is present but does
+    // not assert keyCertSign cannot have signed the certificate below it; fatal bad_certificate.
+    public void testChimeraChainIssuerWithoutKeyCertSign()
+        throws Exception
+    {
+        short alert = runX9146ExpectClientFatal(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            fullChimeraCks(), fullChimeraCks())
+            .withChimeraChain(X9146ChimeraChainUtil.Variant.ISSUER_WITHOUT_KEY_CERT_SIGN));
+
+        assertEquals("expected bad_certificate", AlertDescription.bad_certificate, alert);
+    }
+
     // Symmetric (client-authentication) leg: the CLIENT authenticates with a three-certificate chimera
     // chain and the SERVER runs the same per-link chain checks, governed by the client-auth CKS. Also
     // exercises a multi-entry client Certificate message on the wire.

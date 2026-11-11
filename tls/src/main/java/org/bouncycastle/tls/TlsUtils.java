@@ -39,6 +39,7 @@ import org.bouncycastle.asn1.x509.AltSignatureAlgorithm;
 import org.bouncycastle.asn1.x509.AltSignatureValue;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.Extensions;
+import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.asn1.x509.RelatedCertificate;
 import org.bouncycastle.asn1.x509.SubjectAltPublicKeyInfo;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
@@ -5719,7 +5720,7 @@ public class TlsUtils
 
             // X9.146: chimera chain-signature checks for the client-authentication leg, governed by the
             // CKS the client used for its own authentication (symmetric with checkSigAlgOfServerCerts).
-            checkHybridChainSignatures(subjectCert, issuerCert, sigAndHashAlg,
+            checkHybridChainSignatures(context.getCrypto(), subjectCert, issuerCert, sigAndHashAlg,
                 securityParameters.clientCksCode);
 
             if (!valid)
@@ -5778,7 +5779,8 @@ public class TlsUtils
                 valid = containsSignatureAlgorithm(clientSigAlgsCert, sigAndHashAlg)
                     || (null != clientSigAlgs && containsSignatureAlgorithm(clientSigAlgs, sigAndHashAlg));
             }
-            checkHybridChainSignatures(subjectCert, issuerCert, sigAndHashAlg, securityParameters.cksCode);
+            checkHybridChainSignatures(context.getCrypto(), subjectCert, issuerCert, sigAndHashAlg,
+                securityParameters.cksCode);
 
             if (!valid)
             {
@@ -5803,9 +5805,16 @@ public class TlsUtils
      * works on any crypto backend rather than casting to BcTlsCertificate, and the alternate pass is
      * driven by each link's own extensions -- a classical issuer/intermediate inside a hybrid chain is
      * skipped rather than dereferencing a null (the pre-2026 NPE).
+     * <p>
+     * The issuer's keys are used here to verify signatures on a certificate, which RFC 5280 sec.
+     * 4.2.1.3 ties to the keyCertSign KeyUsage bit - not to digitalSignature, which is what
+     * {@link TlsCertificate#createVerifier(int)} demands because it exists for the end-entity's
+     * CertificateVerify. A CA certificate normally asserts keyCertSign and cRLSign only, so the
+     * verifiers are built from the issuer's bare SubjectPublicKeyInfo (a raw public key certificate
+     * carries no KeyUsage to trip over) and keyCertSign is checked explicitly instead.
      */
-    private static void checkHybridChainSignatures(TlsCertificate subjectCert, TlsCertificate issuerCert,
-        SignatureAndHashAlgorithm sigAndHashAlg, short cksCode) throws IOException
+    private static void checkHybridChainSignatures(TlsCrypto crypto, TlsCertificate subjectCert,
+        TlsCertificate issuerCert, SignatureAndHashAlgorithm sigAndHashAlg, short cksCode) throws IOException
     {
         boolean checkNative = (cksCode == CertificateKeySelectionType.cks_chimera_native
             || cksCode == CertificateKeySelectionType.cks_addpsk_with_chimera_native
@@ -5823,9 +5832,23 @@ public class TlsUtils
             org.bouncycastle.asn1.x509.Certificate.getInstance(subjectCert.getEncoded());
         TBSCertificate subjectTbs = subjectX509.getTBSCertificate();
 
+        org.bouncycastle.asn1.x509.Certificate issuerX509 =
+            org.bouncycastle.asn1.x509.Certificate.getInstance(issuerCert.getEncoded());
+        Extensions issuerExtensions = issuerX509.getTBSCertificate().getExtensions();
+
+        KeyUsage issuerKeyUsage = KeyUsage.fromExtensions(issuerExtensions);
+        if (null != issuerKeyUsage && !issuerKeyUsage.hasUsages(KeyUsage.keyCertSign))
+        {
+            throw new TlsFatalAlert(AlertDescription.bad_certificate,
+                "issuer KeyUsage does not allow certificate signing");
+        }
+
+        TlsCertificate issuerKey = crypto.createCertificate(CertificateType.RawPublicKey,
+            issuerX509.getSubjectPublicKeyInfo().getEncoded(ASN1Encoding.DER));
+
         if (checkNative && null != sigAndHashAlg)
         {
-            Tls13Verifier verifier = issuerCert.createVerifier(SignatureScheme.from(sigAndHashAlg));
+            Tls13Verifier verifier = issuerKey.createVerifier(SignatureScheme.from(sigAndHashAlg));
             OutputStream output = verifier.getOutputStream();
             output.write(subjectTbs.getEncoded());
             if (!verifier.verifySignature(subjectX509.getSignature().getBytes()))
@@ -5836,13 +5859,10 @@ public class TlsUtils
 
         if (checkAlt)
         {
-            org.bouncycastle.asn1.x509.Certificate issuerX509 =
-                org.bouncycastle.asn1.x509.Certificate.getInstance(issuerCert.getEncoded());
-
             AltSignatureValue altSignatureValue =
                 AltSignatureValue.fromExtensions(subjectTbs.getExtensions());
             SubjectAltPublicKeyInfo issuerAltPublicKeyInfo =
-                SubjectAltPublicKeyInfo.fromExtensions(issuerX509.getTBSCertificate().getExtensions());
+                SubjectAltPublicKeyInfo.fromExtensions(issuerExtensions);
 
             if (null != altSignatureValue && null != issuerAltPublicKeyInfo)
             {
@@ -5874,7 +5894,7 @@ public class TlsUtils
                 byte[] altTbs = tbsBuilder.generatePreTBSCertificate().getEncoded();
 
                 SignatureAndHashAlgorithm altSigAndHashAlg = getCertAltSigAndHashAlg(subjectCert, issuerCert);
-                Tls13Verifier altVerifier = issuerCert.createAltVerifier(
+                Tls13Verifier altVerifier = issuerKey.createAltVerifier(
                     new SubjectPublicKeyInfo(
                         issuerAltPublicKeyInfo.getAlgorithm(),
                         issuerAltPublicKeyInfo.getSubjectAltPublicKey()),

@@ -740,7 +740,12 @@ public class TlsTestUtils
     static AsymmetricKeyParameter loadBcPrivateKeyResource(String resource)
         throws IOException
     {
-        PemObject pem = loadPemResource(resource);
+        return loadBcPrivateKey(loadPemResource(resource));
+    }
+
+    static AsymmetricKeyParameter loadBcPrivateKey(PemObject pem)
+        throws IOException
+    {
         if (pem.getType().equals("PRIVATE KEY"))
         {
             // TODO:[x9.146] maybe have a separation for pq private keys?
@@ -779,10 +784,15 @@ public class TlsTestUtils
     static PrivateKey loadJcaPrivateKeyResource(JcaTlsCrypto crypto, String resource)
         throws IOException
     {
+        return loadJcaPrivateKey(crypto, loadPemResource(resource));
+    }
+
+    static PrivateKey loadJcaPrivateKey(JcaTlsCrypto crypto, PemObject pem)
+        throws IOException
+    {
         Throwable cause = null;
         try
         {
-            PemObject pem = loadPemResource(resource);
             if (pem.getType().equals("PRIVATE KEY"))
             {
                 return loadJcaPkcs8PrivateKey(crypto, pem.getContent());
