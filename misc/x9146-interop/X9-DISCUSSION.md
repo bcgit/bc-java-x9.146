@@ -37,3 +37,20 @@ must also appear in the selector's own list (BC editor item ED-9).
 **Where in BC.** `TlsUtils.selectCertificateKeySelection` (tls), test
 `TlsX9146ProtocolTest.testDisjointListsLocalPolicyFails`; demo row
 `X9146QtlsDemoTest.testDisjointLocalPolicyFails` (`client --cks 1` against `server --cks 2`).
+
+## 2. The deployed implementation (wolfSSL) and the draft disagree on the wire
+
+**Situation.** wolfSSL 5.9.4 (and its current master), the implementation the x9pki toolchain builds,
+carries CKS in a form that predates the 2026-07 drafts: a raw-octet extension body, the selected value
+in EncryptedExtensions, one value for both authentication directions, and a combined `0xFExx`
+SignatureScheme for the dual signature instead of ExtendedCertificateVerify. A draft implementation and
+wolfSSL cannot complete a single CKS handshake with each other. Details and captured bytes:
+[WOLFSSL-DIVERGENCES.md](WOLFSSL-DIVERGENCES.md).
+
+**What BC does.** Implements the draft by default and wolfSSL's form as an opt-in dialect, so it can
+test against both.
+
+**Question for the group.** Is wolfSSL expected to move to the draft encoding, and on what timeline? If
+the compatibility matrix is to include today's wolfSSL, should it record the dialect each row used?
+Two wolfSSL behaviours also bear on the draft itself: it lets the server's list order decide (the draft
+follows the client's), and it verifies alternative chain signatures even under `chimera_native(1)`.

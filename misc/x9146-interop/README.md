@@ -97,5 +97,24 @@ fall back to a classic handshake. A side that sends no `--cks` at all gets a cla
 X9.146 draft does not say which of fail or fallback is intended for the disjoint case; this is
 Bouncy Castle's choice, listed in [X9-DISCUSSION.md](X9-DISCUSSION.md) for the X9 group.
 
-`--dialect draft` (the default) is the CKS wire encoding Bouncy Castle implements; a `wolfssl`
-dialect matching wolfSSL's current encoding is planned and reported as not yet supported.
+## Talking to wolfSSL: `--dialect wolfssl`
+
+wolfSSL (5.9.4, and its current master) carries CKS differently from the X9.146 draft Bouncy Castle
+implements, so the two do not interoperate in the default `--dialect draft`. `--dialect wolfssl` makes
+the demo speak wolfSSL's form on both sides: raw extension octets, the server's choice in
+EncryptedExtensions, a combined `0xFExx` CertificateVerify for CKS 3, and the server's list order
+deciding. Only CKS 1, 2 and 3 can be offered in it. Every difference, with captured bytes and the
+results against wolfSSL's example programs, is in [WOLFSSL-DIVERGENCES.md](WOLFSSL-DIVERGENCES.md).
+
+```sh
+# BC client against examples/server/server -v 4 -d -V -c ... -k ... --altPrivKey ...
+./bc-qtls-client.sh --trust $B/root.cer --dialect wolfssl --cks 3 --port 11111
+
+# BC server for examples/client/client -v 4 -x -C -A $B/root.cer (which always offers 3, 2, 1);
+# the server's list picks the value. Use --dialect wolfssl even without --cks: wolfSSL's client always
+# sends the extension, and a draft server cannot read it.
+./bc-qtls-server.sh --bundle $B --use-case generic-server --dialect wolfssl --cks 2,1 --port 11111
+```
+
+With `--client-auth` and `--dialect wolfssl` there is no list in the CertificateRequest; the value
+selected for the server also applies to the client's CertificateVerify, as in wolfSSL.
