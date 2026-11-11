@@ -26,14 +26,14 @@ Cell = `pass (checks run)`, `FAIL failed/run: cause`, or `n/a`.
 
 | chain | parse | native chain sig | alt chain sig | key load | key/cert match | TLS chain check (Bc) | TLS chain check (Jca) | TLS credential (Bc) | TLS credential (Jca) |
 |---|---|---|---|---|---|---|---|---|---|
-| chimera-bpool-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | FAIL 8/12: BC-JCA | FAIL 4/10: SDK-1 | FAIL 5/10: BC-JCA |
-| chimera-bpool256-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | FAIL 8/12: BC-JCA | FAIL 4/10: SDK-1 | FAIL 5/10: BC-JCA |
-| chimera-eccp-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | FAIL 8/12: BC-JCA | FAIL 4/10: SDK-1 | FAIL 5/10: BC-JCA |
-| chimera-eccp256-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | FAIL 8/12: BC-JCA | FAIL 4/10: SDK-1 | FAIL 5/10: BC-JCA |
-| chimera-ed25519-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | FAIL 8/12: BC-JCA | FAIL 4/10: SDK-1 | FAIL 5/10: BC-JCA |
-| chimera-eddsa-mldsa44 | pass (5) | pass (5) | FAIL 5/5: SDK-2 | pass (10) | FAIL 4/10: SDK-1 | FAIL 8/12: SDK-2 | FAIL 8/12: BC-JCA | FAIL 4/10: SDK-1 | FAIL 5/10: BC-JCA |
-| chimera-rsa-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | FAIL 8/12: BC-JCA | FAIL 4/10: SDK-1 | FAIL 5/10: BC-JCA |
-| chimera-rsa2048-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | FAIL 8/12: BC-JCA | FAIL 4/10: SDK-1 | FAIL 5/10: BC-JCA |
+| chimera-bpool-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | pass (12) | FAIL 4/10: SDK-1 | FAIL 4/10: SDK-1 |
+| chimera-bpool256-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | pass (12) | FAIL 4/10: SDK-1 | FAIL 4/10: SDK-1 |
+| chimera-eccp-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | pass (12) | FAIL 4/10: SDK-1 | FAIL 4/10: SDK-1 |
+| chimera-eccp256-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | pass (12) | FAIL 4/10: SDK-1 | FAIL 4/10: SDK-1 |
+| chimera-ed25519-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | pass (12) | FAIL 4/10: SDK-1 | FAIL 4/10: SDK-1 |
+| chimera-eddsa-mldsa44 | pass (5) | pass (5) | FAIL 5/5: SDK-2 | pass (10) | FAIL 4/10: SDK-1 | FAIL 8/12: SDK-2 | FAIL 8/12: SDK-2 | FAIL 4/10: SDK-1 | FAIL 4/10: SDK-1 |
+| chimera-rsa-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | pass (12) | FAIL 4/10: SDK-1 | FAIL 4/10: SDK-1 |
+| chimera-rsa2048-mldsa44 | pass (5) | pass (5) | pass (5) | pass (10) | FAIL 4/10: SDK-1 | pass (12) | pass (12) | FAIL 4/10: SDK-1 | FAIL 4/10: SDK-1 |
 | eccp256 | pass (6) | pass (5) | n/a | pass (5) | pass (5) | pass (4) | pass (4) | pass (5) | pass (5) |
 | mldsa | pass (5) | pass (5) | n/a | pass (5) | pass (5) | pass (4) | pass (4) | pass (5) | pass (5) |
 | mldsa44 | pass (6) | pass (5) | n/a | pass (5) | pass (5) | pass (4) | pass (4) | pass (5) | pass (5) |
@@ -89,13 +89,17 @@ Regression tests in `TlsX9146ProtocolTest`: `testChimeraChainCAKeyUsage`,
 `testMutualAuthChimeraChainCAKeyUsage`, `testChimeraChainIssuerWithoutKeyCertSign`, on BC-generated
 chains (`X9146ChimeraChainUtil.Variant.CA_KEY_USAGE` / `ISSUER_WITHOUT_KEY_CERT_SIGN`).
 
-## BC gap, not fixed here (BC-JCA)
+## BC gap found and closed (was BC-JCA)
 
-Chimera alternative-key support exists on `BcTlsCrypto` only. On `JcaTlsCrypto`,
-`createAltVerifier` throws "X9.146 alternate-key verification not supported on the JCA crypto stack"
-and `JcaDefaultTlsCredentialedSigner` has no dual (native + alternate) constructor, so CKS 2 and 3
-cannot run there; CKS 1 and all non-chimera chains do. Interop work on chimera CKS has to use
-`BcTlsCrypto` until that is implemented.
+When this probe was first run, chimera alternative-key support existed on `BcTlsCrypto` only: on
+`JcaTlsCrypto`, `createAltVerifier` threw "X9.146 alternate-key verification not supported on the JCA
+crypto stack" and `JcaDefaultTlsCredentialedSigner` had no dual (native + alternate) constructor, so
+CKS 2 and 3 could not run there and the two Jca columns failed with a `BC-JCA` cause. Both are now
+implemented (`JcaTlsRawKeyCertificate.createAltVerifier`, the dual
+`JcaDefaultTlsCredentialedSigner` constructor), the probe no longer has a `BC-JCA` cause, and the Jca
+columns above match the Bc ones: what still fails there is SDK-1 and SDK-2 only. Covered without
+the SDK by `JcaTlsX9146ProtocolTest` (every `TlsX9146ProtocolTest` row on the JCA stack) and
+`JcaTlsAltVerifierTest`.
 
 ## Findings to report to the X9 PKI SDK maintainer
 

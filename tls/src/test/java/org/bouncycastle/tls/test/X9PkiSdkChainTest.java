@@ -101,7 +101,7 @@ import junit.framework.TestCase;
  * the matching {@link TlsCertificate} verifier.
  * <p>
  * Every failure is attributed to a cause where the probe can prove one from the certificates
- * themselves ({@link #CAUSE_SDK_ALT_KEY}, {@link #CAUSE_SDK_EMPTY_PRETBS}, {@link #CAUSE_BC_JCA});
+ * themselves ({@link #CAUSE_SDK_ALT_KEY}, {@link #CAUSE_SDK_EMPTY_PRETBS});
  * the test fails on any failure it cannot attribute, so it stays green against both the published SDK
  * and a corrected one while still catching anything new.
  */
@@ -136,11 +136,6 @@ public class X9PkiSdkChainTest
      * over the PreTBSCertificate (seen for every certificate with an Ed448 subject key).
      */
     static final String CAUSE_SDK_EMPTY_PRETBS = "SDK-2";
-    /**
-     * Gap in this fork, not in the SDK: the JCA crypto stack has no X9.146 alternate-key verification
-     * and no dual (native + alternate) signer credential; chimera CKS 2/3 run on BcTlsCrypto only.
-     */
-    static final String CAUSE_BC_JCA = "BC-JCA";
 
     private static final Provider BC = new BouncyCastleProvider();
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -173,12 +168,6 @@ public class X9PkiSdkChainTest
 
         void fail(String cause, String what, Throwable t)
         {
-            if (cause == null && hasCause(t, UnsupportedOperationException.class))
-            {
-                // The only UnsupportedOperationExceptions on these paths are the fork's own
-                // "not supported on the JCA crypto stack" markers.
-                cause = CAUSE_BC_JCA;
-            }
             fail(cause, what, describe(t));
         }
 
@@ -283,8 +272,6 @@ public class X9PkiSdkChainTest
                 + "alternative public key instead of its own (its -alt.key does not match it)");
             out.println("- " + CAUSE_SDK_EMPTY_PRETBS + ": SDK defect - altSignatureValue is a signature over the "
                 + "empty message, not over the PreTBSCertificate");
-            out.println("- " + CAUSE_BC_JCA + ": gap in this BC fork - no chimera alternate-key verification / dual "
-                + "credential on the JCA crypto stack (BcTlsCrypto only)");
             out.println("- ?: unexplained");
             out.println();
             out.println("Failures:");
@@ -770,8 +757,7 @@ public class X9PkiSdkChainTest
             catch (Throwable t)
             {
                 boolean altPass = cksCodes[i] != CertificateKeySelectionType.cks_chimera_native;
-                cell.fail(altPass && subject.altSignatureOverNothing && crypto instanceof BcTlsCrypto
-                    ? CAUSE_SDK_EMPTY_PRETBS : null, label, t);
+                cell.fail(altPass && subject.altSignatureOverNothing ? CAUSE_SDK_EMPTY_PRETBS : null, label, t);
             }
         }
     }
@@ -808,7 +794,6 @@ public class X9PkiSdkChainTest
             }
 
             TlsCredentialedSigner credential;
-            TlsCredentialedSigner altCredential = null;
             if (crypto instanceof BcTlsCrypto)
             {
                 // as TlsTestUtils.loadDualSignerCredentials / loadSignerCredentials
@@ -817,7 +802,6 @@ public class X9PkiSdkChainTest
                 {
                     credential = new BcDefaultTlsCredentialedSigner(cryptoParams, (BcTlsCrypto)crypto, privateKey,
                         TlsTestUtils.loadBcPrivateKey(altKeyPem), certificate, sigAlg, altSigAlg);
-                    altCredential = credential;
                 }
                 else
                 {
@@ -828,8 +812,17 @@ public class X9PkiSdkChainTest
             else
             {
                 JcaTlsCrypto jcaCrypto = (JcaTlsCrypto)crypto;
-                credential = new JcaDefaultTlsCredentialedSigner(cryptoParams, jcaCrypto,
-                    TlsTestUtils.loadJcaPrivateKey(jcaCrypto, keyPem), certificate, sigAlg);
+                PrivateKey privateKey = TlsTestUtils.loadJcaPrivateKey(jcaCrypto, keyPem);
+                if (e.isChimera())
+                {
+                    credential = new JcaDefaultTlsCredentialedSigner(cryptoParams, jcaCrypto, privateKey,
+                        TlsTestUtils.loadJcaPrivateKey(jcaCrypto, altKeyPem), certificate, sigAlg, altSigAlg);
+                }
+                else
+                {
+                    credential = new JcaDefaultTlsCredentialedSigner(cryptoParams, jcaCrypto, privateKey,
+                        certificate, sigAlg);
+                }
             }
 
             /*
@@ -860,12 +853,7 @@ public class X9PkiSdkChainTest
             if (e.isChimera())
             {
                 label = e.name + " (alternate key)";
-                if (altCredential == null)
-                {
-                    throw new UnsupportedOperationException(
-                        "no dual (native + alternate) credential on the JCA crypto stack");
-                }
-                byte[] altSignature = sign(crypto, altCredential.getAltStreamSigner(), altCredential, altScheme, true);
+                byte[] altSignature = sign(crypto, credential.getAltStreamSigner(), credential, altScheme, true);
                 Tls13Verifier altVerifier = verifyCert.createAltVerifier(e.altPublicKeyInfo(), altScheme);
                 altVerifier.getOutputStream().write(MESSAGE);
                 if (altVerifier.verifySignature(altSignature))
@@ -1017,18 +1005,6 @@ public class X9PkiSdkChainTest
         {
             return false;
         }
-    }
-
-    private static boolean hasCause(Throwable t, Class<?> type)
-    {
-        for (int depth = 0; t != null && depth < 8; ++depth, t = t.getCause())
-        {
-            if (type.isInstance(t))
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static PublicKey bcPublicKey(SubjectPublicKeyInfo info)
