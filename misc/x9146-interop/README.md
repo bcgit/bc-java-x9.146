@@ -90,11 +90,12 @@ issuer's alternate key. There is no "accept anything" mode.
 ## Selection behaviour worth knowing
 
 The server picks the value from the client's list order (the client's preference) among those its
-credential and the client's `signature_algorithms` allow. If the only value the client's list allows
-is one the server's own `--cks` excludes (e.g. client `--cks 1`, server `--cks 2`), the server
-declines X9.146 and completes a classic handshake (`negotiated_cks=0`) rather than failing. A list
-that admits no usable value for the credential at all (e.g. a chimera server against client
-`--cks 0`) fails with `unsupported_cks_value`.
+credential and the client's `signature_algorithms` allow. When both sides send a CKS list but the
+lists admit no common usable value - e.g. client `--cks 1` against server `--cks 2`, or a chimera
+server against client `--cks 0` - the handshake fails with `unsupported_cks_value(224)`; it does not
+fall back to a classic handshake. A side that sends no `--cks` at all gets a classic handshake. The
+X9.146 draft does not say which of fail or fallback is intended for the disjoint case; this is
+Bouncy Castle's choice, listed in [X9-DISCUSSION.md](X9-DISCUSSION.md) for the X9 group.
 
 `--dialect draft` (the default) is the CKS wire encoding Bouncy Castle implements; a `wolfssl`
 dialect matching wolfSSL's current encoding is planned and reported as not yet supported.

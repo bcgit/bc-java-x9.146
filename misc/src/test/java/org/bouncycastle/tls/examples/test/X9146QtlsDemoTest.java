@@ -111,6 +111,15 @@ public class X9146QtlsDemoTest
         r.assertFail("unsupported_cks_value(224)", "local", "peer");
     }
 
+    public void testDisjointLocalPolicyFails()
+        throws Exception
+    {
+        // The client allows only native(1), the server only alternative(2): no common value, so the
+        // handshake aborts rather than falling back to a classic one (see the X9 discussion notes).
+        Round r = round(new String[]{ "--cks", "2" }, new String[]{ "--cks", "1" });
+        r.assertFail("unsupported_cks_value(224)", "local", "peer");
+    }
+
     public void testClientAuthHybrid()
         throws Exception
     {
