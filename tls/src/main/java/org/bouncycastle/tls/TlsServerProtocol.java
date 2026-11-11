@@ -436,8 +436,8 @@ public class TlsServerProtocol
          * not in ServerHello or EncryptedExtensions. Capture both lists now; the credential-aware selection
          * runs in send13ServerHelloCoda, once establish13ServerCredentials has chosen the credential.
          */
-        this.clientCertificateKeySelectionList =
-            TlsExtensionsUtils.getCertificateKeySelectionList(clientHelloExtensions);
+        this.clientCertificateKeySelectionList = TlsExtensionsUtils.getCertificateKeySelectionList(
+            clientHelloExtensions, getCertificateKeySelectionDialect());
         this.serverCertificateKeySelectionList =
             TlsExtensionsUtils.getCertificateKeySelectionList(serverEncryptedExtensions);
 
@@ -1523,8 +1523,17 @@ public class TlsServerProtocol
          * TlsUtils.checkPeerSigAlgs' CKS-governed chimera chain-signature checks -- sees the value the
          * client actually used rather than the Default(0) placeholder.
          */
-        tlsServerContext.getSecurityParametersHandshake().clientCksCode = TlsUtils.receiveCertificateKeySelection(
-            clientCertificate, certificateRequest.getCertificateKeySelection());
+        SecurityParameters securityParameters = tlsServerContext.getSecurityParametersHandshake();
+        if (isWolfSSLCertificateKeySelectionDialect())
+        {
+            // wolfSSL CKS dialect: the server-authentication value also governs the client's CertificateVerify.
+            securityParameters.clientCksCode = securityParameters.cksCode;
+        }
+        else
+        {
+            securityParameters.clientCksCode = TlsUtils.receiveCertificateKeySelection(clientCertificate,
+                certificateRequest.getCertificateKeySelection());
+        }
 
         notifyClientCertificate(clientCertificate);
     }
@@ -1544,7 +1553,7 @@ public class TlsServerProtocol
         {
             // X9.146 QTLS sec. 6.4: dual-signature CKS values (3/5) carry an ExtendedCertificateVerify.
             ExtendedCertificateVerify extendedCertificateVerify =
-                ExtendedCertificateVerify.parse(tlsServerContext, buf);
+                ExtendedCertificateVerify.parse(tlsServerContext, buf, getCertificateKeySelectionDialect());
 
             assertEmpty(buf);
 
@@ -1646,6 +1655,43 @@ public class TlsServerProtocol
         message.send(this);
     }
 
+    /**
+     * wolfSSL CKS dialect selection. A wolfSSL server takes the first value of its own list that the
+     * client also offered (or, with no list of its own, the client's first value), so the server's
+     * order decides - the draft's selection follows the client's order. That matters in practice: the
+     * wolfSSL 5.9.4 example client always offers {@code 3, 2, 1}, so a client-ordered selection could
+     * never reach 1 or 2. Values this credential or the client's signature_algorithms cannot serve are
+     * skipped (wolfSSL does not check); no usable common value is fatal ({@code unsupported_cks_value};
+     * wolfSSL fails with {@code MATCH_SUITE_ERROR}).
+     */
+    protected int selectWolfSSLCertificateKeySelection(TlsCredentialedSigner credentials, Vector clientSigAlgs,
+        boolean certWithExternPSK) throws IOException
+    {
+        for (int i = 0; i < serverCertificateKeySelectionList.length; ++i)
+        {
+            int candidate = serverCertificateKeySelectionList[i];
+            if (!Arrays.contains(clientCertificateKeySelectionList, candidate))
+            {
+                continue;
+            }
+
+            int[] single = new int[]{ candidate };
+            try
+            {
+                if (TlsUtils.selectCertificateKeySelection(credentials, clientSigAlgs, single, single,
+                    certWithExternPSK) == candidate)
+                {
+                    return candidate;
+                }
+            }
+            catch (TlsFatalAlert e)
+            {
+                // not usable with this credential / these signature algorithms; try the next one
+            }
+        }
+        throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+    }
+
     protected void send13ServerHelloCoda(ServerHello serverHello, boolean afterHelloRetryRequest) throws IOException
     {
         final SecurityParameters securityParameters = tlsServerContext.getSecurityParametersHandshake();
@@ -1656,6 +1702,31 @@ public class TlsServerProtocol
 
         recordStream.enablePendingCipherWrite();
         recordStream.enablePendingCipherRead(true);
+
+        /*
+         * wolfSSL CKS dialect: the selected value is answered in EncryptedExtensions, so the credential
+         * has to be chosen, and the selection made, before EncryptedExtensions is sent.
+         */
+        TlsCredentialedSigner preselectedServerCredentials = null;
+        if (isWolfSSLCertificateKeySelectionDialect() && !(selectedPSK13 && !securityParameters.certWithExternPSK)
+            && null != clientCertificateKeySelectionList && null != serverCertificateKeySelectionList)
+        {
+            preselectedServerCredentials = TlsUtils.establish13ServerCredentials(tlsServer);
+            if (null == preselectedServerCredentials)
+            {
+                throw new TlsFatalAlert(AlertDescription.internal_error);
+            }
+
+            int selectedCks = selectWolfSSLCertificateKeySelection(preselectedServerCredentials,
+                securityParameters.getClientSigAlgs(), securityParameters.certWithExternPSK);
+            if (selectedCks >= 0)
+            {
+                securityParameters.cksCode = (short)selectedCks;
+                serverExtensions.put(TlsExtensionsUtils.EXT_certificate_key_selection,
+                    TlsExtensionsUtils.createCertificateKeySelectionList(new int[]{ selectedCks },
+                        CertificateKeySelectionDialect.wolfssl));
+            }
+        }
 
         send13EncryptedExtensionsMessage(serverExtensions);
         this.connection_state = CS_SERVER_ENCRYPTED_EXTENSIONS;
@@ -1673,6 +1744,15 @@ public class TlsServerProtocol
             // CertificateRequest
             {
                 this.certificateRequest = tlsServer.getCertificateRequest();
+                if (null != certificateRequest && isWolfSSLCertificateKeySelectionDialect()
+                    && null != certificateRequest.getCertificateKeySelection())
+                {
+                    // wolfSSL CKS dialect: no CKS in CertificateRequest (wolfSSL rejects the extension there).
+                    this.certificateRequest = new CertificateRequest(certificateRequest.getCertificateRequestContext(),
+                        certificateRequest.getSupportedSignatureAlgorithms(),
+                        certificateRequest.getSupportedSignatureAlgorithmsCert(),
+                        certificateRequest.getCertificateAuthorities());
+                }
                 if (null != certificateRequest)
                 {
                     if (!certificateRequest.hasCertificateRequestContext(TlsUtils.EMPTY_BYTES))
@@ -1687,7 +1767,9 @@ public class TlsServerProtocol
                 }
             }
 
-            TlsCredentialedSigner serverCredentials = TlsUtils.establish13ServerCredentials(tlsServer);
+            TlsCredentialedSigner serverCredentials = null != preselectedServerCredentials
+                ? preselectedServerCredentials
+                : TlsUtils.establish13ServerCredentials(tlsServer);
             if (null == serverCredentials)
             {
                 throw new TlsFatalAlert(AlertDescription.internal_error);
@@ -1721,9 +1803,10 @@ public class TlsServerProtocol
                  * stays 0). Peer-support violations and lists with no common usable value abort inside
                  * the selection with unsupported_cks_value (or the Figure 2/3 alerts).
                  */
-                int selectedCks = TlsUtils.selectCertificateKeySelection(serverCredentials,
-                    securityParameters.getClientSigAlgs(), serverCertificateKeySelectionList,
-                    clientCertificateKeySelectionList, securityParameters.certWithExternPSK);
+                int selectedCks = isWolfSSLCertificateKeySelectionDialect() ? -1
+                    : TlsUtils.selectCertificateKeySelection(serverCredentials, securityParameters.getClientSigAlgs(),
+                        serverCertificateKeySelectionList, clientCertificateKeySelectionList,
+                        securityParameters.certWithExternPSK);
                 if (selectedCks >= 0)
                 {
                     securityParameters.cksCode = (short)selectedCks;

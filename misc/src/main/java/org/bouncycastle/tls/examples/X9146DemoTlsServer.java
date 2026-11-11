@@ -42,6 +42,11 @@ class X9146DemoTlsServer
         this.session = session;
     }
 
+    public int getCertificateKeySelectionDialect()
+    {
+        return cfg.dialect.getTlsDialect();
+    }
+
     protected ProtocolVersion[] getSupportedVersions()
     {
         return ProtocolVersion.TLSv13.only();
@@ -60,7 +65,8 @@ class X9146DemoTlsServer
         /*
          * The server's supported list is handed to the library here, but as local-policy input to the
          * CKS selection only: TlsServerProtocol removes it from EncryptedExtensions again, because
-         * X9.146 sec. 6.1 has the server signal the single used value in its Certificate message.
+         * X9.146 sec. 6.1 has the server signal the single used value in its Certificate message. (With
+         * --dialect wolfssl the library instead answers in EncryptedExtensions with the selected value.)
          */
         Hashtable extensions = super.getServerExtensions();
         if (cfg.cksList != null)
@@ -68,7 +74,10 @@ class X9146DemoTlsServer
             extensions = TlsExtensionsUtils.ensureExtensionsInitialised(extensions);
             cfg.dialect.addCertificateKeySelectionList(extensions, cfg.cksList);
         }
-        session.traceCks("server CKS policy list (selection input, not sent in EncryptedExtensions)", extensions);
+        session.traceCks(cfg.dialect == X9146WireDialect.DRAFT
+                ? "server CKS policy list (selection input, not sent in EncryptedExtensions)"
+                : "server CKS policy list (selection input; the selected value is sent in EncryptedExtensions)",
+                extensions);
         return extensions;
     }
 

@@ -39,6 +39,11 @@ class X9146DemoTlsClient
         this.session = session;
     }
 
+    public int getCertificateKeySelectionDialect()
+    {
+        return cfg.dialect.getTlsDialect();
+    }
+
     protected ProtocolVersion[] getSupportedVersions()
     {
         return ProtocolVersion.TLSv13.only();
@@ -62,7 +67,7 @@ class X9146DemoTlsClient
         {
             cfg.dialect.addCertificateKeySelectionList(extensions, cfg.cksList);
         }
-        session.traceCks("ClientHello (sent)", extensions);
+        session.traceCks("ClientHello (sent)", extensions, cfg.dialect);
         return extensions;
     }
 

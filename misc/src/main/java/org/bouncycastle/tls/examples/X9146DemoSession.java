@@ -1,5 +1,6 @@
 package org.bouncycastle.tls.examples;
 
+import java.io.IOException;
 import java.io.PrintStream;
 import java.util.Hashtable;
 
@@ -61,6 +62,33 @@ class X9146DemoSession
     /**
      * Trace the raw {@code certificate_key_selection} (0xff92) extension in an extension table, if present.
      */
+    /**
+     * Trace an extension table the application built, as the dialect will put it on the wire.
+     */
+    void traceCks(String where, Hashtable extensions, X9146WireDialect dialect)
+    {
+        if (!verbose || extensions == null || dialect == X9146WireDialect.DRAFT)
+        {
+            traceCks(where, extensions);
+            return;
+        }
+        try
+        {
+            int[] list = TlsExtensionsUtils.getCertificateKeySelectionList(extensions);
+            if (list == null)
+            {
+                traceCks(where, extensions);
+                return;
+            }
+            log(where + ": certificate_key_selection (0xff92) = " + Hex.toHexString(dialect.encodeForWire(list))
+                    + " (" + dialect.getName() + " dialect)");
+        }
+        catch (IOException e)
+        {
+            log(where + ": certificate_key_selection (0xff92) not encodable: " + e.getMessage());
+        }
+    }
+
     void traceCks(String where, Hashtable extensions)
     {
         if (!verbose || extensions == null)

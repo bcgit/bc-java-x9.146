@@ -82,7 +82,7 @@ public class X9146QtlsDemo
                     + "  --cks <list>          ordered CKS list this side advertises/accepts, most preferred first,\n"
                     + "                        e.g. 3,2,1 or hybrid,alternative,native. Omit for a classic handshake\n"
                     + "                        without the certificate_key_selection (0xff92) extension.\n"
-                    + "  --dialect <name>      wire encoding of the CKS extension: draft (default). wolfssl is planned.\n"
+                    + "  --dialect <name>      X9.146 CKS wire form: draft (default) or wolfssl (wolfSSL 5.9.4).\n"
                     + "  --client-auth         server: request (and require) a client certificate\n"
                     + "  --crypto bc|jca       TLS crypto layer (default bc; jca supports the classic row only)\n"
                     + "\n"

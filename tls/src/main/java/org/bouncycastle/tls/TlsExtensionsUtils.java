@@ -582,6 +582,15 @@ public class TlsExtensionsUtils
         return extensionData == null ? null : readCertificateKeySelectionList(extensionData);
     }
 
+    /**
+     * Read the {@code certificate_key_selection} list in the given {@link CertificateKeySelectionDialect}.
+     */
+    public static int[] getCertificateKeySelectionList(Hashtable extensions, int dialect) throws IOException
+    {
+        byte[] extensionData = TlsUtils.getExtensionData(extensions, EXT_certificate_key_selection);
+        return extensionData == null ? null : readCertificateKeySelectionList(extensionData, dialect);
+    }
+
     public static int getCertificateKeySelectionValue(Hashtable extensions) throws IOException
     {
         byte[] extensionData = TlsUtils.getExtensionData(extensions, EXT_certificate_key_selection);
@@ -1150,6 +1159,42 @@ public class TlsExtensionsUtils
         }
 
         return TlsUtils.encodeOpaque16(values);
+    }
+
+    /**
+     * Encode a {@code certificate_key_selection} list in the given {@link CertificateKeySelectionDialect}.
+     * <p>
+     * {@link CertificateKeySelectionDialect#wolfssl}: the raw value octets with no length prefix, as
+     * wolfSSL (v5.9.4, {@code TLSX_CKS_Parse}) reads them - one to three values, each 1, 2 or 3. A list
+     * wolfSSL would reject fails here with {@code internal_error} rather than on the peer.
+     */
+    public static byte[] createCertificateKeySelectionList(int[] certificateKeySelectionList, int dialect)
+        throws IOException
+    {
+        if (dialect != CertificateKeySelectionDialect.wolfssl)
+        {
+            return createCertificateKeySelectionList(certificateKeySelectionList);
+        }
+
+        int count = certificateKeySelectionList.length;
+        if (count < 1 || count > 3)
+        {
+            throw new TlsFatalAlert(AlertDescription.internal_error,
+                "wolfSSL CKS dialect carries 1 to 3 values, not " + count);
+        }
+
+        byte[] values = new byte[count];
+        for (int i = 0; i < count; ++i)
+        {
+            int value = certificateKeySelectionList[i];
+            if (!isWolfSSLCertificateKeySelectionValue(value))
+            {
+                throw new TlsFatalAlert(AlertDescription.internal_error,
+                    "wolfSSL CKS dialect carries only the values 1, 2 and 3, not " + value);
+            }
+            values[i] = (byte)value;
+        }
+        return values;
     }
 
     /*
@@ -1745,8 +1790,9 @@ public class TlsExtensionsUtils
          * (The <2..> floor conflicts with the one-element "used option" form; parse both leniently.)
          */
         int length = TlsUtils.readUint16(buf);
-        if (length < 1)
+        if (length < 1 || length != buf.available())
         {
+            // e.g. a wolfSSL-dialect body (raw octets, no length prefix) received in the draft dialect
             throw new TlsFatalAlert(AlertDescription.decode_error);
         }
 
@@ -1761,6 +1807,47 @@ public class TlsExtensionsUtils
         }
 
         return cksList;
+    }
+
+    /**
+     * Parse a {@code certificate_key_selection} list in the given {@link CertificateKeySelectionDialect}
+     * (see {@link #createCertificateKeySelectionList(int[], int)}). In the wolfSSL dialect an empty or
+     * over-long body is a {@code decode_error} and a value other than 1, 2 or 3 an
+     * {@code illegal_parameter}, matching what wolfSSL accepts.
+     */
+    public static int[] readCertificateKeySelectionList(byte[] extensionData, int dialect) throws IOException
+    {
+        if (dialect != CertificateKeySelectionDialect.wolfssl)
+        {
+            return readCertificateKeySelectionList(extensionData);
+        }
+        if (extensionData == null)
+        {
+            throw new IllegalArgumentException("'extensionData' cannot be null");
+        }
+        if (extensionData.length < 1 || extensionData.length > 3)
+        {
+            throw new TlsFatalAlert(AlertDescription.decode_error);
+        }
+
+        int[] cksList = new int[extensionData.length];
+        for (int i = 0; i < extensionData.length; ++i)
+        {
+            int value = extensionData[i] & 0xFF;
+            if (!isWolfSSLCertificateKeySelectionValue(value))
+            {
+                throw new TlsFatalAlert(AlertDescription.illegal_parameter);
+            }
+            cksList[i] = value;
+        }
+        return cksList;
+    }
+
+    private static boolean isWolfSSLCertificateKeySelectionValue(int value)
+    {
+        return value == CertificateKeySelectionType.cks_chimera_native
+            || value == CertificateKeySelectionType.cks_chimera_alternative
+            || value == CertificateKeySelectionType.cks_chimera_hybrid;
     }
 
     public static int readCertificateKeySelectionValue(byte[] extensionData) throws IOException

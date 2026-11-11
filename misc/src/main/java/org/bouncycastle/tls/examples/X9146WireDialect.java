@@ -3,35 +3,34 @@ package org.bouncycastle.tls.examples;
 import java.io.IOException;
 import java.util.Hashtable;
 
+import org.bouncycastle.tls.CertificateKeySelectionDialect;
 import org.bouncycastle.tls.TlsExtensionsUtils;
 
 /**
- * The on-the-wire encoding the X9.146 QTLS demo uses for the {@code certificate_key_selection}
- * extension (ExtensionType {@code 0xff92}).
- * <p>
- * This is the seam the {@code --dialect} option of {@link X9146QtlsDemo} selects through. Only
- * {@link #DRAFT} - the encoding in the X9.146 draft that the Bouncy Castle TLS API implements - exists
- * today. A {@code wolfssl} dialect, speaking the encoding wolfSSL currently ships, is planned as a
- * separate piece of work; {@link #forName(String)} recognises the name so the CLI can say so rather
- * than reject it as a typo.
+ * The X9.146 CKS wire form the QTLS demo speaks, chosen with {@code --dialect}: a CLI-facing name
+ * for a {@link CertificateKeySelectionDialect} value, which the demo's TlsClient / TlsServer return
+ * from {@code getCertificateKeySelectionDialect()}.
  */
 public enum X9146WireDialect
 {
     /**
-     * The X9.146 draft encoding, as produced and parsed by {@link TlsExtensionsUtils}.
+     * The X9.146 draft encoding Bouncy Castle implements by default.
      */
-    DRAFT("draft");
+    DRAFT("draft", CertificateKeySelectionDialect.draft),
 
     /**
-     * Dialect names the CLI recognises but this demo cannot speak yet.
+     * The encoding wolfSSL 5.9.4 ships - see {@link CertificateKeySelectionDialect#wolfssl} and
+     * {@code misc/x9146-interop/WOLFSSL-DIVERGENCES.md}. Only CKS 1, 2 and 3 can be offered.
      */
-    static final String[] PLANNED = {"wolfssl"};
+    WOLFSSL("wolfssl", CertificateKeySelectionDialect.wolfssl);
 
     private final String name;
+    private final int tlsDialect;
 
-    X9146WireDialect(String name)
+    X9146WireDialect(String name, int tlsDialect)
     {
         this.name = name;
+        this.tlsDialect = tlsDialect;
     }
 
     public String getName()
@@ -40,7 +39,17 @@ public enum X9146WireDialect
     }
 
     /**
+     * @return the {@link CertificateKeySelectionDialect} value.
+     */
+    public int getTlsDialect()
+    {
+        return tlsDialect;
+    }
+
+    /**
      * Add this side's ordered KeySelection list to a ClientHello / EncryptedExtensions extension table.
+     * The table always takes the API (draft) encoding; the TLS protocol re-encodes it on the wire for
+     * the dialect in force.
      *
      * @param extensions the extension table being built.
      * @param cksList    the KeySelection values, most preferred first.
@@ -52,7 +61,24 @@ public enum X9146WireDialect
     }
 
     /**
-     * @return the dialect called {@code name}, or {@code null} if there is none (see {@link #isPlanned}).
+     * @return the extension body this dialect puts on the wire for {@code cksList}.
+     */
+    public byte[] encodeForWire(int[] cksList)
+        throws IOException
+    {
+        return TlsExtensionsUtils.createCertificateKeySelectionList(cksList, tlsDialect);
+    }
+
+    /**
+     * @return true if this dialect can carry the CKS value {@code cks}.
+     */
+    public boolean canCarry(int cks)
+    {
+        return this == DRAFT || (cks >= 1 && cks <= 3);
+    }
+
+    /**
+     * @return the dialect called {@code name}, or {@code null} if there is none.
      */
     public static X9146WireDialect forName(String name)
     {
@@ -65,20 +91,5 @@ public enum X9146WireDialect
             }
         }
         return null;
-    }
-
-    /**
-     * @return true if {@code name} is a dialect that is planned but not yet implemented.
-     */
-    public static boolean isPlanned(String name)
-    {
-        for (int i = 0; i < PLANNED.length; ++i)
-        {
-            if (PLANNED[i].equalsIgnoreCase(name))
-            {
-                return true;
-            }
-        }
-        return false;
     }
 }

@@ -7282,6 +7282,22 @@ public class TlsUtils
         return null;
     }
 
+    /**
+     * As {@link #isPermittedExtensionType13(int, int)}, except that under
+     * {@link CertificateKeySelectionDialect#wolfssl} {@code certificate_key_selection} is permitted in
+     * ClientHello and EncryptedExtensions (where wolfSSL carries it) instead.
+     */
+    static boolean isPermittedExtensionType13(int handshakeType, int extensionType, int cksDialect)
+    {
+        if (extensionType == ExtensionType.certificate_key_selection
+            && cksDialect == CertificateKeySelectionDialect.wolfssl)
+        {
+            return handshakeType == HandshakeType.client_hello
+                || handshakeType == HandshakeType.encrypted_extensions;
+        }
+        return isPermittedExtensionType13(handshakeType, extensionType);
+    }
+
     static boolean isPermittedExtensionType13(int handshakeType, int extensionType)
     {
         switch (extensionType)

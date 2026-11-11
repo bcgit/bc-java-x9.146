@@ -139,12 +139,8 @@ class X9146DemoConfig
                     cfg.dialect = X9146WireDialect.forName(value);
                     if (cfg.dialect == null)
                     {
-                        if (X9146WireDialect.isPlanned(value))
-                        {
-                            throw new ConfigException("--dialect " + value
-                                    + " is not supported by this demo yet (only 'draft')", EXIT_UNSUPPORTED);
-                        }
-                        throw new ConfigException("unknown --dialect '" + value + "' (expected 'draft')", EXIT_USAGE);
+                        throw new ConfigException("unknown --dialect '" + value + "' (expected 'draft' or 'wolfssl')",
+                                EXIT_USAGE);
                     }
                 }
                 else if ("--crypto".equals(opt))
@@ -212,6 +208,17 @@ class X9146DemoConfig
 
         cfg.resolveBundle();
 
+        if (cfg.cksList != null)
+        {
+            for (int i = 0; i != cfg.cksList.length; ++i)
+            {
+                if (!cfg.dialect.canCarry(cfg.cksList[i]))
+                {
+                    throw new ConfigException("--dialect " + cfg.dialect.getName() + " cannot carry CKS "
+                            + cfg.cksList[i] + " (wolfSSL accepts only 1, 2 and 3)", EXIT_UNSUPPORTED);
+                }
+            }
+        }
         if (cfg.jca && cfg.cksList != null)
         {
             throw new ConfigException("--crypto jca with --cks is not supported by this demo: the JCA TLS crypto"
