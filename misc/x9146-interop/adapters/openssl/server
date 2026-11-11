@@ -1,0 +1,39 @@
+#!/bin/bash
+# run-matrix.sh adapter: stock OpenSSL s_server.   server <bundle> <use-case> <port> <cks-list>
+#
+# OpenSSL has no X9.146 support: it ignores the certificate_key_selection extension and the
+# alternative-key certificate extensions, and always does a classic handshake with the native key.
+# So the only list it can express is "-"; it is here as the "CKS-unaware peer" row of the matrix and
+# as a small example of an adapter. Set OPENSSL to the binary (3.5 or later for ML-DSA chains).
+[ $# -eq 4 ] || { echo "usage: server <bundle> <use-case> <port> <cks-list>" >&2; exit 2; }
+. "$(dirname "$0")/../adapter-lib.sh"
+bundle=$1 usecase=$2 port=$3 cks=$4
+
+[ "$cks" = "-" ] || qtls_na openssl_has_no_cks
+
+qtls_tmpdir
+log=$QTLS_TMP/log
+# -cert_chain wants the issuing CA(s) without the end-entity certificate the SDK's .chain starts with.
+awk '/-----BEGIN CERTIFICATE-----/ { n++ } n > 1' "$(qtls_chain "$bundle" "$usecase")" >"$QTLS_TMP/ca.pem"
+# s_server sends what it reads on stdin to the client: one reply line, then the FIFO is held open so
+# it does not see end-of-file and quit before the client has connected.
+mkfifo "$QTLS_TMP/in"
+exec 9<>"$QTLS_TMP/in"
+echo "hello from openssl s_server" >&9
+QTLS_STDIN=$QTLS_TMP/in
+qtls_start "$log" "${OPENSSL:-openssl}" s_server -accept "127.0.0.1:$port" -tls1_3 -naccept 1 \
+    -cert "$bundle/$usecase.cer" -key "$bundle/$usecase.key" -cert_chain "$QTLS_TMP/ca.pem"
+while ! grep -q '^ACCEPT' "$log" && kill -0 "$QTLS_CHILD" 2>/dev/null
+do
+    sleep 0.05
+done
+grep -q '^ACCEPT' "$log" && echo "LISTENING host=127.0.0.1 port=$port"
+wait "$QTLS_CHILD"
+rc=$?
+cat "$log" >&2
+
+if grep -q '^ *1 server accepts that finished' "$log"; then
+    qtls_result ok negotiated_cks=0
+fi
+alert=$(sed -n 's/.*:ssl[a-z0-9_ ]*alert \([a-z ]*\):.*alert number \([0-9]*\).*/\1(\2)/p' "$log" | head -1 | tr ' ' '_')
+qtls_result fail ${alert:+"alert=$alert side=peer"} "exit=$rc"

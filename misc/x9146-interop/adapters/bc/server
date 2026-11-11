@@ -1,0 +1,13 @@
+#!/bin/sh
+# run-matrix.sh adapter: Bouncy Castle server.   server <bundle> <use-case> <port> <cks-list>
+# X9146QtlsDemo already prints LISTENING / RESULT and uses the runner's exit codes.
+[ $# -eq 4 ] || { echo "usage: server <bundle> <use-case> <port> <cks-list>" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+if [ "$4" = "-" ]; then
+    cks=
+else
+    cks="--cks $4"
+fi
+# shellcheck disable=SC2086
+exec "$here/../../bc-qtls-server.sh" --bundle "$1" --use-case "$2" --host 127.0.0.1 --port "$3" --once \
+    --dialect "${QTLS_DIALECT:-draft}" --timeout "${QTLS_TIMEOUT:-30}" $cks
