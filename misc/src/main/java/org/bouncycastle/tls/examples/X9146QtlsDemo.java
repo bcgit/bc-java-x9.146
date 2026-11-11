@@ -14,6 +14,7 @@ import java.util.Vector;
 
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.tls.SignatureAndHashAlgorithm;
+import org.bouncycastle.tls.SignatureScheme;
 import org.bouncycastle.tls.TlsClientProtocol;
 import org.bouncycastle.tls.TlsContext;
 import org.bouncycastle.tls.TlsServerProtocol;
@@ -154,9 +155,9 @@ public class X9146QtlsDemo
         if (credentials != null)
         {
             log.println("[" + role(cfg) + "] credential: " + credentials.getChainLength() + " certificate(s), native "
-                    + X9146DemoSession.schemeName(org.bouncycastle.tls.SignatureScheme.from(credentials.getNativeAlgorithm()))
+                    + X9146DemoSession.schemeName(SignatureScheme.from(credentials.getNativeAlgorithm()))
                     + (credentials.hasAltKey() ? ", alternate " + X9146DemoSession.schemeName(
-                    org.bouncycastle.tls.SignatureScheme.from(credentials.getAltAlgorithm())) : ", no alternate key"));
+                    SignatureScheme.from(credentials.getAltAlgorithm())) : ", no alternate key"));
         }
         log.println("[" + role(cfg) + "] CKS list: " + X9146DemoConfig.cksListText(cfg.cksList)
                 + ", dialect " + cfg.dialect.getName());

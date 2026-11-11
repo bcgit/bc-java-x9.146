@@ -5,6 +5,7 @@ import java.util.Hashtable;
 
 import org.bouncycastle.tls.AlertDescription;
 import org.bouncycastle.tls.AlertLevel;
+import org.bouncycastle.tls.CertificateKeySelectionType;
 import org.bouncycastle.tls.CipherSuite;
 import org.bouncycastle.tls.ProtocolVersion;
 import org.bouncycastle.tls.SecurityParameters;
@@ -125,9 +126,9 @@ class X9146DemoSession
         if (serverAuthNative != null || serverAuthAlt != null)
         {
             // Server side: report the credential's schemes that the negotiated CKS actually signs with.
-            boolean nativeUsed = cks != org.bouncycastle.tls.CertificateKeySelectionType.cks_chimera_alternative;
-            boolean altUsed = cks == org.bouncycastle.tls.CertificateKeySelectionType.cks_chimera_alternative
-                    || cks == org.bouncycastle.tls.CertificateKeySelectionType.cks_chimera_hybrid;
+            boolean nativeUsed = cks != CertificateKeySelectionType.cks_chimera_alternative;
+            boolean altUsed = cks == CertificateKeySelectionType.cks_chimera_alternative
+                    || cks == CertificateKeySelectionType.cks_chimera_hybrid;
             this.sigAlg = (nativeUsed && serverAuthNative != null)
                     ? schemeName(SignatureScheme.from(serverAuthNative)) : "-";
             this.altSigAlg = (altUsed && serverAuthAlt != null) ? schemeName(SignatureScheme.from(serverAuthAlt)) : "-";
@@ -137,7 +138,7 @@ class X9146DemoSession
             // Client side: what the server's (Extended)CertificateVerify carried, as verified.
             int first = sp.getPeerSignatureScheme();
             int second = sp.getPeerAltSignatureScheme();
-            if (cks == org.bouncycastle.tls.CertificateKeySelectionType.cks_chimera_alternative)
+            if (cks == CertificateKeySelectionType.cks_chimera_alternative)
             {
                 this.altSigAlg = schemeName(first);
             }
