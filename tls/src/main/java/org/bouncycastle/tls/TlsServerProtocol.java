@@ -1716,10 +1716,10 @@ public class TlsServerProtocol
                  * X9.146 QTLS sec. 6.2: now the credential is known, select the CKS value from the
                  * server's supported list, the client's advertised list (in the client's preference
                  * order) and the client's signature_algorithms, and signal the used value in the
-                 * Certificate message (sec. 6.1). A -1 result means X9.146 is not in play or local
-                 * policy declined: omit the extension and authenticate as standard RFC 8446 (cksCode
-                 * stays 0). Peer-support violations abort inside the selection with the Figure 2/3
-                 * fatal alerts.
+                 * Certificate message (sec. 6.1). A -1 result means X9.146 is not in play (one side
+                 * did not offer the extension): omit it and authenticate as standard RFC 8446 (cksCode
+                 * stays 0). Peer-support violations and lists with no common usable value abort inside
+                 * the selection with unsupported_cks_value (or the Figure 2/3 alerts).
                  */
                 int selectedCks = TlsUtils.selectCertificateKeySelection(serverCredentials,
                     securityParameters.getClientSigAlgs(), serverCertificateKeySelectionList,

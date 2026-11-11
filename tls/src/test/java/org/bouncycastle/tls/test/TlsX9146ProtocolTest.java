@@ -618,6 +618,28 @@ public class TlsX9146ProtocolTest
         assertEquals("expected unsupported_cks_value", AlertDescription.unsupported_cks_value, alert);
     }
 
+    // Disjoint lists, local-policy side: the client allows only native(1); with both chimera algorithms
+    // usable the selection lands on 1, which the SERVER's own list ({2}) excludes. BC aborts with
+    // unsupported_cks_value rather than falling back to a classic handshake neither side asked for (the
+    // draft is silent on fail-vs-fallback here; raised with the X9 group).
+    public void testDisjointListsLocalPolicyFails()
+        throws Exception
+    {
+        CertificateKeySelection serverCks = new CertificateKeySelection(new Vector<KeySelection>()
+        {{
+            add(KeySelection.Chimera_Alternative);
+        }});
+        CertificateKeySelection clientCks = new CertificateKeySelection(new Vector<KeySelection>()
+        {{
+            add(KeySelection.Chimera_Native);
+        }});
+
+        short alert = runX9146ExpectClientFatal(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            serverCks, clientCks).withFixedDualAlgs());
+
+        assertEquals("expected unsupported_cks_value", AlertDescription.unsupported_cks_value, alert);
+    }
+
     // X9.146 Fig 2 [37]-[39]: a setup value outside {3, 7, 10} (here cks_default(0), Standard credential)
     // MUST be advertised by the peer -- a client list without 0 is a fatal unsupported_cks_value at setup.
     public void testStandardSetupGate()
@@ -1050,6 +1072,9 @@ public class TlsX9146ProtocolTest
         try
         {
             clientProtocol.connect(client);
+            // Close before failing: the server thread is now in its echo loop and the join in the
+            // finally block would otherwise wait forever, hanging the suite instead of failing it.
+            clientProtocol.close();
             fail("handshake unexpectedly completed");
             return -1;    // unreachable
         }
