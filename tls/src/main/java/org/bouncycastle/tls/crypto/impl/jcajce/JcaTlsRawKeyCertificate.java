@@ -17,7 +17,9 @@ import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.iana.IANAObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
+import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.KeyUsage;
+import org.bouncycastle.asn1.x509.SubjectAltPublicKeyInfo;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.jcajce.spec.SM2ParameterSpec;
 import org.bouncycastle.tls.AlertDescription;
@@ -167,19 +169,206 @@ public class JcaTlsRawKeyCertificate
         }
     }
 
-    public Tls13Verifier createAltVerifier(SubjectPublicKeyInfo altKeyInfo, int signatureScheme) throws IOException
-    {
-        // TODO[x9.146]: JCA-stack chimera alternate-key verification is not yet implemented. Fail with a
-        // clean alert rather than returning null (which NPEs downstream). Needs a JCA-crypto X9146 test
-        // before wiring; the BC crypto stack (BcTlsRawKeyCertificate) is the exercised path today.
-        throw new TlsFatalAlert(AlertDescription.internal_error,
-            new UnsupportedOperationException("X9.146 alternate-key verification not supported on the JCA crypto stack"));
-    }
-
+    /**
+     * X9.146 chimera: create a verifier for the alternate public key this certificate carries in its
+     * subjectAltPublicKeyInfo extension (X.509 (2019) sec. 9.8), used for the CertificateVerify signature
+     * of cks_chimera_alternative(2) and the alternate signature of cks_chimera_hybrid(3).
+     */
     public Tls13Verifier createAltVerifier(int signatureScheme) throws IOException
     {
-        throw new TlsFatalAlert(AlertDescription.internal_error,
-            new UnsupportedOperationException("X9.146 alternate-key verification not supported on the JCA crypto stack"));
+        byte[] altKeyExtension = getExtension(Extension.subjectAltPublicKeyInfo);
+        if (null == altKeyExtension)
+        {
+            throw new TlsFatalAlert(AlertDescription.certificate_unknown,
+                "No subjectAltPublicKeyInfo extension for X9.146 alternate-key verification");
+        }
+
+        SubjectAltPublicKeyInfo altPublicKeyInfo;
+        try
+        {
+            altPublicKeyInfo = SubjectAltPublicKeyInfo.getInstance(altKeyExtension);
+        }
+        catch (RuntimeException e)
+        {
+            throw new TlsFatalAlert(AlertDescription.bad_certificate, e);
+        }
+
+        return createAltVerifier(
+            new SubjectPublicKeyInfo(altPublicKeyInfo.getAlgorithm(), altPublicKeyInfo.getSubjectAltPublicKey()),
+            signatureScheme);
+    }
+
+    /**
+     * X9.146 chimera: create a verifier for the supplied alternate public key (e.g. an issuer's
+     * subjectAltPublicKeyInfo when checking the alternate signature on a chain link). This is the JCA
+     * counterpart of {@code BcTlsRawKeyCertificate.createAltVerifier}; the algorithm constraints of the
+     * signature scheme are checked against the alternate key's own AlgorithmIdentifier.
+     */
+    public Tls13Verifier createAltVerifier(SubjectPublicKeyInfo altKeyInfo, int signatureScheme) throws IOException
+    {
+        validateKeyUsageBit(KU_DIGITAL_SIGNATURE);
+
+        if (null == altKeyInfo)
+        {
+            throw new TlsFatalAlert(AlertDescription.certificate_unknown, "No alternate public key");
+        }
+
+        AlgorithmIdentifier altKeyAlgID = altKeyInfo.getAlgorithm();
+
+        switch (signatureScheme)
+        {
+        case SignatureScheme.ecdsa_brainpoolP256r1tls13_sha256:
+        case SignatureScheme.ecdsa_brainpoolP384r1tls13_sha384:
+        case SignatureScheme.ecdsa_brainpoolP512r1tls13_sha512:
+        case SignatureScheme.ecdsa_secp256r1_sha256:
+        case SignatureScheme.ecdsa_secp384r1_sha384:
+        case SignatureScheme.ecdsa_secp521r1_sha512:
+        case SignatureScheme.ecdsa_sha1:
+        {
+            PublicKey altKey = createPublicKey(altKeyInfo);
+            if (!(altKey instanceof ECPublicKey))
+            {
+                throw new TlsFatalAlert(AlertDescription.certificate_unknown, "Alternate public key not EC");
+            }
+
+            int cryptoHashAlgorithm = SignatureScheme.getCryptoHashAlgorithm(signatureScheme);
+            String digestName = crypto.getDigestName(cryptoHashAlgorithm);
+            String sigName = org.bouncycastle.tls.crypto.impl.jcajce.RSAUtil.getDigestSigAlgName(digestName)
+                + "WITHECDSA";
+
+            return crypto.createTls13Verifier(sigName, null, altKey);
+        }
+
+        case SignatureScheme.ed25519:
+        {
+            PublicKey altKey = createPublicKey(altKeyInfo);
+            if (!isEdDSAKey(altKey, "Ed25519"))
+            {
+                throw new TlsFatalAlert(AlertDescription.certificate_unknown, "Alternate public key not Ed25519");
+            }
+
+            return crypto.createTls13Verifier("Ed25519", null, altKey);
+        }
+
+        case SignatureScheme.ed448:
+        {
+            PublicKey altKey = createPublicKey(altKeyInfo);
+            if (!isEdDSAKey(altKey, "Ed448"))
+            {
+                throw new TlsFatalAlert(AlertDescription.certificate_unknown, "Alternate public key not Ed448");
+            }
+
+            return crypto.createTls13Verifier("Ed448", null, altKey);
+        }
+
+        case SignatureScheme.rsa_pkcs1_sha1:
+        case SignatureScheme.rsa_pkcs1_sha256:
+        case SignatureScheme.rsa_pkcs1_sha384:
+        case SignatureScheme.rsa_pkcs1_sha512:
+        {
+            if (!RSAUtil.supportsPKCS1(altKeyAlgID))
+            {
+                throw new TlsFatalAlert(AlertDescription.certificate_unknown,
+                    "No support for rsa_pkcs1 signature schemes");
+            }
+
+            int cryptoHashAlgorithm = SignatureScheme.getCryptoHashAlgorithm(signatureScheme);
+            String digestName = crypto.getDigestName(cryptoHashAlgorithm);
+            String sigName = org.bouncycastle.tls.crypto.impl.jcajce.RSAUtil.getDigestSigAlgName(digestName)
+                + "WITHRSA";
+
+            return crypto.createTls13Verifier(sigName, null, createPublicKey(altKeyInfo));
+        }
+
+        case SignatureScheme.rsa_pss_pss_sha256:
+        case SignatureScheme.rsa_pss_pss_sha384:
+        case SignatureScheme.rsa_pss_pss_sha512:
+        {
+            if (!RSAUtil.supportsPSS_PSS(SignatureScheme.getSignatureAlgorithm(signatureScheme), altKeyAlgID))
+            {
+                throw new TlsFatalAlert(AlertDescription.certificate_unknown,
+                    "No support for rsa_pss_pss signature schemes");
+            }
+
+            return createAltVerifierRSAPSS(altKeyInfo, signatureScheme);
+        }
+
+        case SignatureScheme.rsa_pss_rsae_sha256:
+        case SignatureScheme.rsa_pss_rsae_sha384:
+        case SignatureScheme.rsa_pss_rsae_sha512:
+        {
+            if (!RSAUtil.supportsPSS_RSAE(altKeyAlgID))
+            {
+                throw new TlsFatalAlert(AlertDescription.certificate_unknown,
+                    "No support for rsa_pss_rsae signature schemes");
+            }
+
+            return createAltVerifierRSAPSS(altKeyInfo, signatureScheme);
+        }
+
+        case SignatureScheme.mldsa44:
+        case SignatureScheme.mldsa65:
+        case SignatureScheme.mldsa87:
+        {
+            /*
+             * draft-ietf-tls-mldsa: the scheme names the parameter set, so the alternate key has to be
+             * of exactly that parameter set (the JCA "ML-DSA" signature would otherwise follow the key).
+             */
+            ASN1ObjectIdentifier mlDsaAlgOid = PQCUtil.getMLDSAObjectidentifier(signatureScheme);
+            if (!PQCUtil.supportsMLDSA(altKeyAlgID, mlDsaAlgOid))
+            {
+                throw new TlsFatalAlert(AlertDescription.certificate_unknown,
+                    "No support for ML-DSA signature scheme");
+            }
+
+            return crypto.createTls13Verifier("ML-DSA", null, createPublicKey(altKeyInfo));
+        }
+
+        /*
+         * Legacy hybrid codepoints (liboqs / wolfSSL) and the draft-reddy composite codepoints, when
+         * signalled for a chimera certificate: the alternate half is the ML-DSA key. Same mapping as
+         * BcTlsRawKeyCertificate.createAltVerifier.
+         */
+        case SignatureScheme.OQS_CODEPOINT_P256_MLDSA44:
+        case SignatureScheme.OQS_CODEPOINT_RSA3072_MLDSA44:
+        case SignatureScheme.WOLFSSL_HYBRID_P256_MLDSA_LEVEL2:
+        case SignatureScheme.WOLFSSL_HYBRID_RSA3072_MLDSA_LEVEL2:
+        case SignatureScheme.mldsa44_ecdsa_secp256r1_sha256:
+        case SignatureScheme.mldsa65_ecdsa_secp384r1_sha384:
+        case SignatureScheme.mldsa44_ed25519:
+        case SignatureScheme.mldsa44_rsa2048_pkcs1_sha256:
+        case SignatureScheme.mldsa44_rsa2048_pss_pss_sha256:
+            return createAltVerifier(altKeyInfo, SignatureScheme.mldsa44);
+
+        case SignatureScheme.mldsa65_ed25519:
+        case SignatureScheme.WOLFSSL_HYBRID_P384_MLDSA_LEVEL3:
+        case SignatureScheme.OQS_CODEPOINT_P384_MLDSA65:
+            return createAltVerifier(altKeyInfo, SignatureScheme.mldsa65);
+
+        case SignatureScheme.OQS_CODEPOINT_P521_MLDSA87:
+        case SignatureScheme.WOLFSSL_HYBRID_P521_MLDSA_LEVEL5:
+        case SignatureScheme.mldsa87_ecdsa_secp521r1_sha51:
+        case SignatureScheme.mldsa87_ed448:
+            return createAltVerifier(altKeyInfo, SignatureScheme.mldsa87);
+
+        default:
+            throw new TlsFatalAlert(AlertDescription.certificate_unknown);
+        }
+    }
+
+    private Tls13Verifier createAltVerifierRSAPSS(SubjectPublicKeyInfo altKeyInfo, int signatureScheme)
+        throws IOException
+    {
+        int cryptoHashAlgorithm = SignatureScheme.getCryptoHashAlgorithm(signatureScheme);
+        String digestName = crypto.getDigestName(cryptoHashAlgorithm);
+        String sigName = org.bouncycastle.tls.crypto.impl.jcajce.RSAUtil.getDigestSigAlgName(digestName)
+            + "WITHRSAANDMGF1";
+
+        // NOTE: We explicitly set them even though they should be the defaults, because providers vary
+        AlgorithmParameterSpec pssSpec = org.bouncycastle.tls.crypto.impl.jcajce.RSAUtil.getPSSParameterSpec(
+            cryptoHashAlgorithm, digestName, crypto.getHelper());
+
+        return crypto.createTls13Verifier(sigName, pssSpec, createPublicKey(altKeyInfo));
     }
 
     public Tls13Verifier createVerifier(int signatureScheme) throws IOException
@@ -568,16 +757,31 @@ public class JcaTlsRawKeyCertificate
 
     protected PublicKey getPublicKey() throws IOException
     {
+        return createPublicKey(keyInfo);
+    }
+
+    /**
+     * Build a JCA public key from a SubjectPublicKeyInfo via the crypto's JcaJceHelper.
+     */
+    protected PublicKey createPublicKey(SubjectPublicKeyInfo publicKeyInfo) throws IOException
+    {
         try
         {
             KeyFactory keyFactory = crypto.getHelper().createKeyFactory(
-                keyInfo.getAlgorithm().getAlgorithm().getId());
-            return keyFactory.generatePublic(new X509EncodedKeySpec(keyInfo.getEncoded(ASN1Encoding.DER)));
+                publicKeyInfo.getAlgorithm().getAlgorithm().getId());
+            return keyFactory.generatePublic(new X509EncodedKeySpec(publicKeyInfo.getEncoded(ASN1Encoding.DER)));
         }
         catch (Exception e)
         {
             throw new TlsFatalAlert(AlertDescription.unsupported_certificate, e);
         }
+    }
+
+    private static boolean isEdDSAKey(PublicKey publicKey, String curveName)
+    {
+        // Oracle provider (Java 15+) returns the key as an EdDSA one
+        return curveName.equals(publicKey.getAlgorithm())
+            || ("EdDSA".equals(publicKey.getAlgorithm()) && publicKey.toString().indexOf(curveName) >= 0);
     }
 
     protected SubjectPublicKeyInfo getSubjectPublicKeyInfo() throws IOException

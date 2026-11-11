@@ -153,4 +153,24 @@ public class JcaDefaultTlsCredentialedSigner
         super(cryptoParams, makeSigner(crypto, privateKey, certificate, signatureAndHashAlgorithm), certificate,
             signatureAndHashAlgorithm);
     }
+
+    /**
+     * X9.146 chimera credential: the certificate's native (subjectPublicKeyInfo) private key together
+     * with the private key for its alternate (subjectAltPublicKeyInfo) public key, so the credential
+     * can produce the CertificateVerify signature of cks_chimera_alternative(2) and both signatures of
+     * cks_chimera_hybrid(3).
+     *
+     * @param privateKey the private key for the certificate's subjectPublicKeyInfo.
+     * @param altPrivateKey the private key for the certificate's subjectAltPublicKeyInfo.
+     * @param signatureAndHashAlgorithm the signature scheme used with privateKey.
+     * @param altSignatureAndHashAlgorithm the signature scheme used with altPrivateKey.
+     */
+    public JcaDefaultTlsCredentialedSigner(TlsCryptoParameters cryptoParams, JcaTlsCrypto crypto, PrivateKey privateKey,
+        PrivateKey altPrivateKey, Certificate certificate, SignatureAndHashAlgorithm signatureAndHashAlgorithm,
+        SignatureAndHashAlgorithm altSignatureAndHashAlgorithm)
+    {
+        super(cryptoParams, makeSigner(crypto, privateKey, certificate, signatureAndHashAlgorithm),
+            makeSigner(crypto, altPrivateKey, certificate, altSignatureAndHashAlgorithm), certificate,
+            signatureAndHashAlgorithm, altSignatureAndHashAlgorithm);
+    }
 }
