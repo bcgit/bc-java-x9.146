@@ -25,6 +25,8 @@ public class SecurityParameters
     CertificateKeySelection cks;
     int[] serverCksList = null;
     boolean certWithExternPSK = false;
+    int peerSignatureScheme = -1;
+    int peerAltSignatureScheme = -1;
 
     TlsSecret baseKeyClient = null;
     TlsSecret baseKeyServer = null;
@@ -193,6 +195,29 @@ public class SecurityParameters
     public boolean isCertWithExternPSK()
     {
         return certWithExternPSK;
+    }
+
+    /**
+     * @return the {@link SignatureScheme} of the signature the peer's TLS 1.3 CertificateVerify carried, as
+     *         verified on this connection: the single signature of a CertificateVerify, or the primary
+     *         (first) signature of an X9.146 ExtendedCertificateVerify. Under
+     *         {@code cks_chimera_alternative(2)} / {@code cks_addpsk_with_chimera_alternative(8)} this
+     *         single signature was made with the peer's alternate key. {@code -1} if the peer did not
+     *         authenticate with a certificate, or before its CertificateVerify has been verified.
+     */
+    public int getPeerSignatureScheme()
+    {
+        return peerSignatureScheme;
+    }
+
+    /**
+     * @return the {@link SignatureScheme} of the second (alternate) signature of the peer's X9.146
+     *         ExtendedCertificateVerify ({@code cks_chimera_hybrid(3)} / {@code cks_related_certs_hybrid(5)}),
+     *         as verified on this connection; {@code -1} when the peer sent a plain CertificateVerify.
+     */
+    public int getPeerAltSignatureScheme()
+    {
+        return peerAltSignatureScheme;
     }
 
     public byte[] getConnectionIDLocal()

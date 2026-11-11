@@ -2957,6 +2957,10 @@ public class TlsUtils
         {
             throw new TlsFatalAlert(AlertDescription.decrypt_error);
         }
+
+        SecurityParameters securityParameters = context.getSecurityParametersHandshake();
+        securityParameters.peerSignatureScheme = certificateVerify.getAlgorithm();
+        securityParameters.peerAltSignatureScheme = -1;
     }
 
     static void verify13ExtendedCertificateVerifyServer(TlsClientContext clientContext,
@@ -3076,6 +3080,10 @@ public class TlsUtils
         {
             throw new TlsFatalAlert(AlertDescription.decrypt_error);
         }
+
+        SecurityParameters securityParameters = context.getSecurityParametersHandshake();
+        securityParameters.peerSignatureScheme = extendedCertificateVerify.getPrimaryAlgorithm();
+        securityParameters.peerAltSignatureScheme = extendedCertificateVerify.getAltAlgorithm();
     }
 
     /**
