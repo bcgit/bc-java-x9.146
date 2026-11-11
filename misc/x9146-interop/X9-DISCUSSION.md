@@ -54,3 +54,30 @@ test against both.
 the compatibility matrix is to include today's wolfSSL, should it record the dialect each row used?
 Two wolfSSL behaviours also bear on the draft itself: it lets the server's list order decide (the draft
 follows the client's), and it verifies alternative chain signatures even under `chimera_native(1)`.
+
+## 3. Overlapping CKS lists can still fail: Figure 3 never consults the selector's own list
+
+**Situation.** A chimera server restricted to `{1}`, `{2}` or `{2, 1}`; a client that offers
+`{3, 2, 1}` and can verify both of the certificate's algorithms. The lists share a value, so one would
+expect that value to be negotiated.
+
+**What the draft says.** Figure 2 sets the starting value from the certificate type (chimera -> 3) and
+Figure 3 keeps 3 whenever both algorithms are usable and the *peer* advertised 3; the downgrade to 2
+or 1 happens only when the peer did not. The selecting side's own list is not an input to either
+figure. So the algorithm lands on 3, which the server's configuration excludes.
+
+**What BC does.** The same as item 1: it will not use a value outside its own list, and aborts with
+`unsupported_cks_value`. The matrix shows it as the `(!)` cells of the `bc -> bc [draft]` column
+(`3,2,1` against `1`, `2` and `2,1`; see `matrix/2026-11-11-bc-wolfssl.md`). The practical effect is
+that in the draft form a server's list cannot be used to steer a capable client down to 2 or 1 - only
+the client's list can. wolfSSL's form does it the other way round (first value of the server's list
+that the client offered), and there the same lists negotiate 1, 2 and 2.
+
+**Question for the group.** Should Figures 2/3 run over the *intersection* of the two lists (i.e. treat
+a value missing from the selector's own list like one the peer did not advertise, and take the
+downgrade branch)? Or is a deployment expected to restrict CKS by its choice of certificate and
+signature algorithms rather than by its list? If the present reading is intended, a sentence saying
+that the selector's list is only a check on the outcome would save implementers the surprise.
+
+**Where in BC.** `TlsUtils.selectCertificateKeySelection` (the "Local policy" check at the end);
+reproduce with `bc-qtls-server.sh --cks 2,1` and `bc-qtls-client.sh --cks 3,2,1`.

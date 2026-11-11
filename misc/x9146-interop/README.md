@@ -1,21 +1,34 @@
-# Bouncy Castle X9.146 QTLS demo client and server
+# Bouncy Castle X9.146 QTLS interop kit
 
-Shell wrappers around `org.bouncycastle.tls.examples.X9146QtlsDemo` (in `misc/src/main/java`), a
-standalone TLS 1.3 client and server for exercising ANSI X9.146 Certificate Key Selection (CKS)
-negotiation against Bouncy Castle from a shell - for example against wolfSSL, or to build a
-compatibility matrix.
+Three things live here:
+
+- **`bc-qtls-server.sh` / `bc-qtls-client.sh`** - a Bouncy Castle TLS 1.3 server and client for
+  exercising ANSI X9.146 Certificate Key Selection (CKS) from a shell, fed by an x9pki-sdk
+  certificate bundle. Described first, below.
+- **`run-matrix.sh` + `adapters/`** - a compatibility matrix runner: every client implementation
+  against every server implementation, per bundle and per pair of CKS lists. See
+  [Compatibility matrix](#compatibility-matrix). Sample output is in [`matrix/`](matrix/).
+- **Reports** - [WOLFSSL-DIVERGENCES.md](WOLFSSL-DIVERGENCES.md) (where wolfSSL 5.9.4 and the X9.146
+  draft differ on the wire), [X9-DISCUSSION.md](X9-DISCUSSION.md) (draft questions for the X9 group)
+  and [`toolchain/`](toolchain/README.md) (building wolfSSL and the x9pki tools, issuing bundles, and
+  the certificate defects found on the way).
+
+## Demo client and server
+
+The two scripts wrap `org.bouncycastle.tls.examples.X9146QtlsDemo` (in `misc/src/main/java`), a
+standalone TLS 1.3 client and server.
 
 Scope is what wolfSSL offers today: a classic handshake (no `certificate_key_selection` extension) and
 chimera certificates under CKS 1 (`cks_chimera_native`), 2 (`cks_chimera_alternative`) and
 3 (`cks_chimera_hybrid`). Any other CKS value is reported as "not supported by this demo" (exit 3).
 
-## Requirements
+### Requirements
 
 `JAVA_HOME` pointing at a JDK 25+. On first use (or with `BC_QTLS_REBUILD=1`) the wrapper runs
 `./gradlew :misc:classes` from the repository root; after that it runs straight from the Gradle class
 directories.
 
-## Credentials: the x9pki-sdk bundle
+### Credentials: the x9pki-sdk bundle
 
 The demo reads the folder `bin/gen-cert.sh issue` writes (`newcerts/` by default), for a use case `U`:
 
@@ -33,7 +46,7 @@ trust, or BC's own fixtures in `tls/src/test/resources/org/bouncycastle/tls/test
 The server uses its alternate key (and so can negotiate CKS 1/2/3) only when it is given `--cks`;
 without `--cks` it does a classic handshake with the native key.
 
-## Examples
+### Examples
 
 ```sh
 cd misc/x9146-interop
@@ -60,7 +73,7 @@ export JAVA_HOME=/path/to/jdk-25
 `--cks` takes numbers or names (`native`, `alternative`, `hybrid`, or the `cks_*` constant names),
 most preferred first. Run either script with `--help` for every option.
 
-## Output
+### Output
 
 Progress goes to stderr. Stdout carries only machine-readable lines: the server prints
 `LISTENING host=... port=...` when it is ready (so `--port 0` works too), and each side prints one
@@ -80,24 +93,29 @@ RESULT role=client status=fail alert=unsupported_cks_value(224) side=peer
 Exit status: 0 ok, 1 handshake or connection failure, 2 usage error, 3 not supported by this demo. A
 server without `--once` keeps accepting connections and answers each client line with a reply line.
 
-## What is validated
+### What is validated
 
 The peer's chain is always PKIX-validated to the configured trust anchors (native signatures, validity,
 basic constraints, key usage; no revocation, no host name check). When the negotiated CKS uses the
 alternate key (2 or 3) every link must also carry an alternate signature, verified against the
 issuer's alternate key. There is no "accept anything" mode.
 
-## Selection behaviour worth knowing
+### Selection behaviour worth knowing
 
-The server picks the value from the client's list order (the client's preference) among those its
-credential and the client's `signature_algorithms` allow. When both sides send a CKS list but the
-lists admit no common usable value - e.g. client `--cks 1` against server `--cks 2`, or a chimera
-server against client `--cks 0` - the handshake fails with `unsupported_cks_value(224)`; it does not
-fall back to a classic handshake. A side that sends no `--cks` at all gets a classic handshake. The
-X9.146 draft does not say which of fail or fallback is intended for the disjoint case; this is
-Bouncy Castle's choice, listed in [X9-DISCUSSION.md](X9-DISCUSSION.md) for the X9 group.
+In the draft form the server runs the draft's Figure 2/3 algorithm on its credential, the client's
+`signature_algorithms` and the client's list: with a chimera certificate it takes 3 whenever the
+client offered 3 (wherever 3 sits in the client's list), and otherwise whichever of 2 and 1 the client
+listed first. Its own `--cks` list is not an input to that choice; it is a check on the outcome. So
+the handshake fails with `unsupported_cks_value(224)` - it does not fall back to a classic handshake -
+both when the lists share nothing (client `--cks 1` against server `--cks 2`) and when they overlap
+but the algorithm lands outside the server's list (client `--cks 3,2,1` against server `--cks 2,1`).
+A side that sends no `--cks` at all gets a classic handshake. The draft does not say which of fail or
+fallback is intended, nor whether the server's list should steer the choice; these are Bouncy
+Castle's readings, listed in [X9-DISCUSSION.md](X9-DISCUSSION.md) (items 1 and 3) for the X9 group.
+With `--dialect wolfssl` the server instead takes the first value of its own list that the client
+offered.
 
-## Talking to wolfSSL: `--dialect wolfssl`
+### Talking to wolfSSL: `--dialect wolfssl`
 
 wolfSSL (5.9.4, and its current master) carries CKS differently from the X9.146 draft Bouncy Castle
 implements, so the two do not interoperate in the default `--dialect draft`. `--dialect wolfssl` makes
@@ -118,3 +136,113 @@ results against wolfSSL's example programs, is in [WOLFSSL-DIVERGENCES.md](WOLFS
 
 With `--client-auth` and `--dialect wolfssl` there is no list in the CertificateRequest; the value
 selected for the server also applies to the client's CertificateVerify, as in wolfSSL.
+
+## Compatibility matrix
+
+```sh
+cd misc/x9146-interop
+export JAVA_HOME=/path/to/jdk-25
+export WOLFSSL_HOME=/path/to/wolfssl-5.9.4-stable      # holds examples/server/server, examples/client/client
+export LD_LIBRARY_PATH=/path/to/wolfssl/lib            # only if the examples are not libtool wrappers
+
+./run-matrix.sh ~/x9pki-sdk/newcerts                   # one bundle, bc and wolfssl, default cases
+./run-matrix.sh --out matrix/today bundles/chimera-eccp256-mldsa44 bundles/chimera-rsa2048-mldsa44
+```
+
+That writes `cks-matrix-<date>.md` and `.csv` (or `<--out>.md` / `.csv`): one table per bundle, a row
+per pair of CKS lists, a column per *client -> server* pair. `run-matrix.sh --help` lists the options;
+the ones that matter:
+
+| Option | Meaning |
+|---|---|
+| `[<label>=]<bundle-dir> ...` | x9pki-sdk bundle directories. A bundle with no alternate key (a classic chain) only gets the cases where the server sends no CKS list. If the directory has no `generic-server.key` but has the `bundle.env` that `toolchain/setup-x9pki-toolchain.sh` writes, the use case named there is used. |
+| `--impls bc,wolfssl,openssl` | implementations, each used as client and as server (`--clients` / `--servers` to differ). `name=<dir>` takes an adapter directory from anywhere. |
+| `--cases "3,2,1:1 2:1 ..."` | `<client list>:<server list>` pairs; `-` = that side sends no CKS. Default: 18 cases - baseline, the diagonal, one side restricting the other, opposite preference orders, disjoint lists, one side classic (`--list-cases`). |
+| `--dialect auto,wolfssl` | wire form per pair. `auto` (default) = the X9.146 draft form if both sides speak it, else the first form they share; naming a form also runs every pair that shares it. |
+| `--timeout`, `--logs <dir>` | per-handshake timeout (30 s); keep every side's stdout/stderr. |
+
+Ports are picked free, the runner waits for each server's `LISTENING` line rather than sleeping,
+every handshake has a timeout, and servers are stopped (with whatever they started) on exit or
+Ctrl-C. The exit status is 1 if any cell is outside the *expected* column, which is derived from the
+two lists as sets only: `0` if either side sent none, failure if they share no value, otherwise any
+shared value.
+
+### Adapter contract
+
+An implementation is a directory holding two executables. Adding one - another library, a newer
+wolfSSL, your own build - means writing these two scripts; `run-matrix.sh` is not touched.
+
+```
+server <bundle-dir> <use-case> <port> <cks-list>
+client <bundle-dir> <use-case> <host> <port> <cks-list>
+```
+
+- `<bundle-dir>` / `<use-case>`: the SDK convention - `<use-case>.key`, `<use-case>.cer`,
+  `<use-case>.chain` (end entity + issuing CA), `<use-case>-alt.key` (or `<prefix>-alt-<suffix>.key`)
+  and `root.cer`. The server authenticates with its use case; the client is told its own use case
+  (`generic-client`) but the matrix does server authentication only, so it needs just `root.cer`.
+- `<cks-list>`: comma separated values, most preferred first, or `-` for "do not send the extension".
+- **Server**: listen on `<port>` (loopback is enough), print a line starting with `LISTENING` on
+  stdout once it accepts connections, serve one connection, exit.
+- **Client**: one handshake to `<host>:<port>`, validating the server against `root.cer`; exchange a
+  line of application data; exit.
+- **Both** print one line on stdout and exit with the matching status:
+
+  ```
+  RESULT status=ok negotiated_cks=<n>                          exit 0   (0 = classic handshake)
+  RESULT status=fail [alert=<name>(<code>) side=local|peer] [error=<text>]   exit 1
+  RESULT status=n/a reason=<text-without-spaces>               exit 3
+  ```
+
+  `n/a` means "this implementation cannot be given that list" (the wolfSSL example client always
+  offers `3,2,1`); the cell is then left out rather than counted as a failure. `negotiated_cks=?` is
+  allowed when a side cannot tell; the runner takes the peer's value. `side=local` marks the side
+  that raised the alert. Other `key=value` words are kept in the CSV. Everything else goes to stderr.
+- Environment given to both: `QTLS_DIALECT` (`draft` or `wolfssl`) and `QTLS_TIMEOUT` (seconds).
+- Optional files beside them: `dialects` - the wire forms the implementation speaks, space
+  separated (default `draft`); `version` - an executable printing one line for the matrix header.
+
+`adapters/adapter-lib.sh` has helpers (the `RESULT` line, finding the alternate key, running a
+program so it dies with the adapter); using it is optional. The three adapters shipped:
+
+| Adapter | Server can express | Client can express | Notes |
+|---|---|---|---|
+| `bc` | any list of 1, 2, 3; `-` | any list of 1, 2, 3; `-` | `X9146QtlsDemo`; both dialects |
+| `wolfssl` | `-`, or all of 1, 2, 3 (it has no list option: with `--altPrivKey` it takes the client's first value) | `3,2,1` only (hard-coded in `client.c`) | example programs from `$WOLFSSL_HOME`; the negotiated value is read from the debug log, so build with `--enable-debug` |
+| `openssl` | `-` | `-` | stock `s_server` / `s_client` (`$OPENSSL`, 3.5+ for ML-DSA chains). No X9.146 support - it is the CKS-unaware peer, and the shortest example of an adapter. Not in the default `--impls`. |
+
+### Sample matrix
+
+[`matrix/2026-11-11-bc-wolfssl.md`](matrix/2026-11-11-bc-wolfssl.md) (and `.csv`) is a real run on
+2026-11-11: Bouncy Castle and wolfSSL 5.9.4, `--dialect auto,wolfssl`, over two chimera bundles with
+the custom EKU OID removed (`bundles-noeku`, see `toolchain/README.md` Defect 2), the same
+ECC P-256 chain exactly as the SDK issues it, and two classic chains.
+[`matrix/2026-11-11-classic-peers.md`](matrix/2026-11-11-classic-peers.md) adds OpenSSL 3.5.9 for the
+classic rows. Regenerate with:
+
+```sh
+X=~/Projects/x9pki
+./run-matrix.sh --dialect auto,wolfssl --out matrix/<date>-bc-wolfssl \
+    $X/bundles-noeku/chimera-eccp256-mldsa44 $X/bundles-noeku/chimera-rsa2048-mldsa44 \
+    sdk-as-issued/chimera-eccp256-mldsa44=$X/bundles/chimera-eccp256-mldsa44 $X/bundles/eccp256 $X/bundles/mldsa44
+./run-matrix.sh --impls bc,wolfssl,openssl --cases "-:- 3,2,1:- -:3,2,1" --out matrix/<date>-classic-peers \
+    $X/bundles-noeku/chimera-eccp256-mldsa44 $X/bundles-noeku/chimera-rsa2048-mldsa44 $X/bundles/eccp256 $X/bundles/mldsa44
+```
+
+What the sample shows, beyond "it works":
+
+- **BC and wolfSSL interoperate in both directions** for the classic baseline and CKS 1, 2 and 3 on
+  the ECC P-256 and RSA chimera chains, in the wolfSSL wire form. In the draft form they cannot (see
+  WOLFSSL-DIVERGENCES.md), so there is no `[draft]` column with wolfSSL in it.
+- **Who decides differs.** Client `1,2,3` against server `3,2,1` gives `3` for BC in the draft form
+  (Figure 3 takes 3 whenever the peer advertised it), `3` for a BC server in the wolfSSL form (the
+  server's order), and `1` for the wolfSSL example server (no list of its own: the client's first).
+- **The `(!)` cells in `bc -> bc [draft]`**: client `3,2,1` against a server restricted to `1`, `2`
+  or `2,1` fails with `unsupported_cks_value`, although the lists overlap. The draft's Figure 3 picks
+  from the certificate type and the client's list without consulting the server's own list; BC then
+  refuses a value outside its list rather than using it. The same lists negotiate fine in the
+  wolfSSL form. This is X9-DISCUSSION.md item 3.
+- **`sdk-as-issued`**: a BC client rejects the SDK's unmodified chimera `generic-server` certificate
+  under CKS 2 and 3 (`bad_certificate`: the alternative signature does not cover the custom EKU OID),
+  while a wolfSSL client accepts it. CKS 1 and the classic handshake are unaffected.
+- A CKS-unaware peer (OpenSSL) and a side that sends no list always end in a classic handshake.
