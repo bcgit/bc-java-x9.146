@@ -110,8 +110,11 @@ class X9146DemoTlsClient
                     session.log("server requested a client certificate but none is configured; sending none");
                     return null;
                 }
-                // Offer the alternate key only when both sides are doing X9.146 for client authentication.
-                boolean dual = requested != null && cfg.cksList != null;
+                // Offer the alternate key only when both sides are doing X9.146 for client authentication. In
+                // the wolfSSL dialect the CertificateRequest carries no list: the server-auth value applies.
+                short serverCks = context.getSecurityParametersHandshake().getCertificateKeySelectionCode();
+                boolean dual = cfg.cksList != null && (requested != null
+                        || (cfg.dialect == X9146WireDialect.WOLFSSL && serverCks != 0));
                 return credentials.createSigner(context, dual);
             }
         };

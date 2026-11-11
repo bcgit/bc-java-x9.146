@@ -165,6 +165,18 @@ public class X9146QtlsDemoTest
         round(w, new String[]{ "--dialect", "wolfssl", "--cks", "3,2,1" }).assertOk(0, "ecdsa_secp256r1_sha256", "-");
     }
 
+    public void testWolfSSLDialectClientAuth()
+        throws Exception
+    {
+        // No list in the CertificateRequest; the value selected for the server also governs the client.
+        Round r = round(new String[]{ "--dialect", "wolfssl", "--cks", "2,1", "--client-auth" },
+            new String[]{ "--dialect", "wolfssl", "--cks", "3,2,1", "--bundle", bundle.getPath(), "--use-case",
+                "generic-client" });
+        r.assertOk(2, "-", "mldsa44");
+        assertTrue(r.serverResult, r.serverResult.indexOf(" client_cks=2 ") > 0);
+        assertTrue(r.clientResult, r.clientResult.indexOf(" client_cks=2 ") > 0);
+    }
+
     public void testWolfSSLDialectCannotCarryZero()
     {
         Capture out = new Capture();
