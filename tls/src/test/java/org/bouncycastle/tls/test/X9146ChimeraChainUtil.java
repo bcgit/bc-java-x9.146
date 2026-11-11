@@ -29,10 +29,12 @@ import org.bouncycastle.tls.SignatureScheme;
 import org.bouncycastle.tls.TlsContext;
 import org.bouncycastle.tls.TlsCredentialedSigner;
 import org.bouncycastle.tls.TlsUtils;
+import org.bouncycastle.tls.crypto.TlsCrypto;
 import org.bouncycastle.tls.crypto.TlsCryptoParameters;
 import org.bouncycastle.tls.crypto.impl.bc.BcDefaultTlsCredentialedSigner;
-import org.bouncycastle.tls.crypto.impl.bc.BcTlsCertificate;
 import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto;
+import org.bouncycastle.tls.crypto.impl.jcajce.JcaDefaultTlsCredentialedSigner;
+import org.bouncycastle.tls.crypto.impl.jcajce.JcaTlsCrypto;
 
 /**
  * Builds a fresh three-certificate Chimera chain (root CA -&gt; intermediate CA -&gt; end-entity, all with
@@ -70,7 +72,7 @@ class X9146ChimeraChainUtil
 
     static TlsCredentialedSigner createChainCredentials(TlsContext context, Variant variant) throws Exception
     {
-        BcTlsCrypto crypto = (BcTlsCrypto)context.getCrypto();
+        TlsCrypto crypto = context.getCrypto();
         boolean classicalIntermediate = (variant == Variant.CLASSICAL_INTERMEDIATE);
 
         KeyPair rootNative = generateEC();
@@ -136,19 +138,27 @@ class X9146ChimeraChainUtil
         // Wire chain {EE, intermediate, root}: including the root lets the relying party validate the
         // received chain directly (RFC 8446 permits including the trust anchor).
         CertificateEntry[] entries = new CertificateEntry[]{
-            new CertificateEntry(new BcTlsCertificate(crypto, eeCert.getEncoded()), null),
-            new CertificateEntry(new BcTlsCertificate(crypto, intermediateCert.getEncoded()), null),
-            new CertificateEntry(new BcTlsCertificate(crypto, rootCert.getEncoded()), null)
+            new CertificateEntry(crypto.createCertificate(eeCert.getEncoded()), null),
+            new CertificateEntry(crypto.createCertificate(intermediateCert.getEncoded()), null),
+            new CertificateEntry(crypto.createCertificate(rootCert.getEncoded()), null)
         };
         Certificate certificate = new Certificate(TlsUtils.EMPTY_BYTES, entries);
+
+        SignatureAndHashAlgorithm nativeAlg =
+            SignatureScheme.getSignatureAndHashAlgorithm(SignatureScheme.ecdsa_secp256r1_sha256);
+        SignatureAndHashAlgorithm altAlg = SignatureAndHashAlgorithm.DRAFT_mldsa44;
+
+        if (crypto instanceof JcaTlsCrypto)
+        {
+            return new JcaDefaultTlsCredentialedSigner(new TlsCryptoParameters(context), (JcaTlsCrypto)crypto,
+                eeNative.getPrivate(), eeAlt.getPrivate(), certificate, nativeAlg, altAlg);
+        }
 
         AsymmetricKeyParameter eeNativeKey = PrivateKeyFactory.createKey(eeNative.getPrivate().getEncoded());
         AsymmetricKeyParameter eeAltKey = PrivateKeyFactory.createKey(eeAlt.getPrivate().getEncoded());
 
-        return new BcDefaultTlsCredentialedSigner(new TlsCryptoParameters(context), crypto,
-            eeNativeKey, eeAltKey, certificate,
-            SignatureScheme.getSignatureAndHashAlgorithm(SignatureScheme.ecdsa_secp256r1_sha256),
-            SignatureAndHashAlgorithm.DRAFT_mldsa44);
+        return new BcDefaultTlsCredentialedSigner(new TlsCryptoParameters(context), (BcTlsCrypto)crypto,
+            eeNativeKey, eeAltKey, certificate, nativeAlg, altAlg);
     }
 
     private static JcaX509v3CertificateBuilder builder(X500Name issuer, X500Name subject, PublicKey publicKey)

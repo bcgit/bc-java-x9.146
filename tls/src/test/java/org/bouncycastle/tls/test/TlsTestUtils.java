@@ -472,10 +472,10 @@ public class TlsTestUtils
         {
             JcaTlsCrypto jcaCrypto = (JcaTlsCrypto)crypto;
             PrivateKey privateKey = loadJcaPrivateKeyResource(jcaCrypto, keyResource);
+            PrivateKey altPrivateKey = loadJcaPrivateKeyResource(jcaCrypto, altKeyResource);
 
-            //TODO[x9.146]: do for jca
-
-            return new JcaDefaultTlsCredentialedSigner(cryptoParams, jcaCrypto, privateKey, certificate, signatureAndHashAlgorithm);
+            return new JcaDefaultTlsCredentialedSigner(cryptoParams, jcaCrypto, privateKey, altPrivateKey,
+                certificate, signatureAndHashAlgorithm, altSignatureAndHashAlgorithm);
         }
     }
     public static TlsCredentialedSigner loadSignerCredentials(TlsCryptoParameters cryptoParams, TlsCrypto crypto,

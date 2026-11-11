@@ -13,6 +13,7 @@ import org.bouncycastle.tls.TlsFatalAlert;
 import org.bouncycastle.tls.TlsFatalAlertReceived;
 import org.bouncycastle.tls.TlsServerProtocol;
 import org.bouncycastle.tls.crypto.TlsCrypto;
+import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto;
 import org.bouncycastle.tls.crypto.impl.jcajce.JcaTlsCryptoProvider;
 import org.bouncycastle.util.Arrays;
 import org.bouncycastle.util.io.Streams;
@@ -89,10 +90,10 @@ public class TlsX9146ProtocolTest
             TlsClientProtocol clientProtocol = new TlsClientProtocol(clientRead, clientWrite);
             TlsServerProtocol serverProtocol = new TlsServerProtocol(serverRead, serverWrite);
 
-            ServerThread serverThread = new ServerThread(serverProtocol, demo, CKS);
+            ServerThread serverThread = newServerThread(serverProtocol, demo, CKS);
             serverThread.start();
 
-            MockX9146TlsClient client = new MockX9146TlsClient(null);
+            MockX9146TlsClient client = new MockX9146TlsClient(null, newCrypto());
 
             client.setCKS(new CertificateKeySelection(new Vector<KeySelection>()
                 {{
@@ -328,12 +329,12 @@ public class TlsX9146ProtocolTest
         TlsClientProtocol clientProtocol = new TlsClientProtocol(clientRead, clientWrite);
         TlsServerProtocol serverProtocol = new TlsServerProtocol(serverRead, serverWrite);
 
-        ServerThread serverThread = new ServerThread(serverProtocol,
+        ServerThread serverThread = newServerThread(serverProtocol,
             MockX9146TlsServer.HybridExample.mldsa44p256, relatedCks);
         serverThread.useRelatedPair = true;
         serverThread.start();
 
-        MockX9146TlsClient client = new MockX9146TlsClient(null);
+        MockX9146TlsClient client = new MockX9146TlsClient(null, newCrypto());
         client.setUseRelatedPair(true);
         client.setCKS(relatedCks);
 
@@ -402,12 +403,12 @@ public class TlsX9146ProtocolTest
         TlsClientProtocol clientProtocol = new TlsClientProtocol(clientRead, clientWrite);
         TlsServerProtocol serverProtocol = new TlsServerProtocol(serverRead, serverWrite);
 
-        ServerThread serverThread = new ServerThread(serverProtocol,
+        ServerThread serverThread = newServerThread(serverProtocol,
             MockX9146TlsServer.HybridExample.mldsa44p256, allCks);
         serverThread.fixedDualAlgs = true;
         serverThread.start();
 
-        MockX9146TlsClient client = new MockX9146TlsClient(null);
+        MockX9146TlsClient client = new MockX9146TlsClient(null, newCrypto());
         client.setCKS(allCks);
         client.setOmitCvScheme(omitCvScheme);
 
@@ -455,13 +456,13 @@ public class TlsX9146ProtocolTest
         TlsClientProtocol clientProtocol = new TlsClientProtocol(clientRead, clientWrite);
         TlsServerProtocol serverProtocol = new TlsServerProtocol(serverRead, serverWrite);
 
-        ServerThread serverThread = new ServerThread(serverProtocol,
+        ServerThread serverThread = newServerThread(serverProtocol,
             MockX9146TlsServer.HybridExample.mldsa44p256, allCks);
         serverThread.clientAuthCKS = allCks;
         serverThread.clientAuthSigAlgs = clientAuthSigAlgs;
         serverThread.start();
 
-        MockX9146TlsClient client = new MockX9146TlsClient(null);
+        MockX9146TlsClient client = new MockX9146TlsClient(null, newCrypto());
         client.setCKS(new CertificateKeySelection(new Vector<KeySelection>()
         {{
             add(KeySelection.Default);
@@ -1037,9 +1038,17 @@ public class TlsX9146ProtocolTest
         return alertDescription;
     }
 
-    private static ServerThread newServerThread(TlsServerProtocol serverProtocol, Config cfg)
+    private ServerThread newServerThread(TlsServerProtocol serverProtocol,
+        MockX9146TlsServer.HybridExample hybridExample, CertificateKeySelection cks)
     {
-        ServerThread serverThread = new ServerThread(serverProtocol, cfg.demo, cfg.serverCks);
+        ServerThread serverThread = new ServerThread(serverProtocol, hybridExample, cks);
+        serverThread.crypto = newCrypto();
+        return serverThread;
+    }
+
+    private ServerThread newServerThread(TlsServerProtocol serverProtocol, Config cfg)
+    {
+        ServerThread serverThread = newServerThread(serverProtocol, cfg.demo, cfg.serverCks);
         serverThread.usePskHybrid = cfg.pskHybrid;
         serverThread.useRelatedPair = cfg.relatedPair;
         serverThread.corruptRelation = cfg.corruptRelation;
@@ -1055,11 +1064,11 @@ public class TlsX9146ProtocolTest
         return serverThread;
     }
 
-    private static MockX9146TlsClient newClient(Config cfg)
+    private MockX9146TlsClient newClient(Config cfg)
     {
         MockX9146TlsClient client = cfg.composite
             ? new MockX9146TlsClient(null, newJcaCrypto())
-            : new MockX9146TlsClient(null);
+            : new MockX9146TlsClient(null, newCrypto());
         client.setCKS(cfg.clientCks);
         if (cfg.composite)
         {
@@ -1092,7 +1101,16 @@ public class TlsX9146ProtocolTest
         return client;
     }
 
-    private static TlsCrypto newJcaCrypto()
+    /**
+     * The crypto backend both endpoints run on: the lightweight {@link BcTlsCrypto} here, the JCA one in
+     * {@link JcaTlsX9146ProtocolTest}. (The composite rows always run on the JCA backend.)
+     */
+    protected TlsCrypto newCrypto()
+    {
+        return new BcTlsCrypto();
+    }
+
+    static TlsCrypto newJcaCrypto()
     {
         // BC's composite-signature SPI resolves its component algorithms by the "BC" provider name, so
         // the provider must be registered (not merely passed as an instance).
@@ -1115,10 +1133,10 @@ public class TlsX9146ProtocolTest
         TlsClientProtocol clientProtocol = new TlsClientProtocol(clientRead, clientWrite);
         TlsServerProtocol serverProtocol = new TlsServerProtocol(serverRead, serverWrite);
 
-        ServerThread serverThread = new ServerThread(serverProtocol, demo, serverCKS);
+        ServerThread serverThread = newServerThread(serverProtocol, demo, serverCKS);
         serverThread.start();
 
-        MockX9146TlsClient client = new MockX9146TlsClient(null);
+        MockX9146TlsClient client = new MockX9146TlsClient(null, newCrypto());
 
         client.setCKS(new CertificateKeySelection(new Vector<KeySelection>()
         {{
@@ -1196,7 +1214,7 @@ public class TlsX9146ProtocolTest
         X9146ChimeraChainUtil.Variant chimeraChainVariant;
         // When true, the server validates the received client chain directly (runtime client chains).
         boolean trustReceivedClientChain;
-        // Non-null: construct the server on this crypto instead of the default BcTlsCrypto (composite rows).
+        // Non-null: construct the server on this crypto instead of the default BcTlsCrypto.
         TlsCrypto crypto;
         volatile MockX9146TlsServer server;
         volatile Exception failure;

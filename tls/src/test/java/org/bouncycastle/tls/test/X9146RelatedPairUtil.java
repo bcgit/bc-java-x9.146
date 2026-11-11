@@ -26,14 +26,17 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
 import org.bouncycastle.tls.Certificate;
 import org.bouncycastle.tls.CertificateEntry;
+import org.bouncycastle.tls.SignatureAndHashAlgorithm;
 import org.bouncycastle.tls.SignatureScheme;
 import org.bouncycastle.tls.TlsContext;
 import org.bouncycastle.tls.TlsCredentialedSigner;
 import org.bouncycastle.tls.TlsUtils;
+import org.bouncycastle.tls.crypto.TlsCrypto;
 import org.bouncycastle.tls.crypto.TlsCryptoParameters;
 import org.bouncycastle.tls.crypto.impl.bc.BcDefaultTlsCredentialedSigner;
-import org.bouncycastle.tls.crypto.impl.bc.BcTlsCertificate;
 import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto;
+import org.bouncycastle.tls.crypto.impl.jcajce.JcaDefaultTlsCredentialedSigner;
+import org.bouncycastle.tls.crypto.impl.jcajce.JcaTlsCrypto;
 
 /**
  * Builds an X9.146 QTLS Related Certificates Pair (RFC 9763) credential for tests: two independent
@@ -64,7 +67,7 @@ class X9146RelatedPairUtil
     static TlsCredentialedSigner createRelatedPairCredentials(TlsContext context, boolean corruptRelation)
         throws Exception
     {
-        BcTlsCrypto crypto = (BcTlsCrypto)context.getCrypto();
+        TlsCrypto crypto = context.getCrypto();
 
         KeyPair relatedKeyPair = generateEC("P-256");
         KeyPair mainKeyPair = generateEC("P-384");
@@ -93,19 +96,28 @@ class X9146RelatedPairUtil
 
         // Certificate message: Related first, Main second (draft sec. 6.3).
         CertificateEntry[] entries = new CertificateEntry[]{
-            new CertificateEntry(new BcTlsCertificate(crypto, relatedHolder.getEncoded()), null),
-            new CertificateEntry(new BcTlsCertificate(crypto, mainHolder.getEncoded()), null)
+            new CertificateEntry(crypto.createCertificate(relatedHolder.getEncoded()), null),
+            new CertificateEntry(crypto.createCertificate(mainHolder.getEncoded()), null)
         };
         Certificate certificate = new Certificate(TlsUtils.EMPTY_BYTES, entries);
+
+        // ALG_1 = Related (first chain) key, ALG_2 = Main (second chain) key.
+        SignatureAndHashAlgorithm relatedAlg =
+            SignatureScheme.getSignatureAndHashAlgorithm(SignatureScheme.ecdsa_secp256r1_sha256);
+        SignatureAndHashAlgorithm mainAlg =
+            SignatureScheme.getSignatureAndHashAlgorithm(SignatureScheme.ecdsa_secp384r1_sha384);
+
+        if (crypto instanceof JcaTlsCrypto)
+        {
+            return new JcaDefaultTlsCredentialedSigner(new TlsCryptoParameters(context), (JcaTlsCrypto)crypto,
+                relatedKeyPair.getPrivate(), mainKeyPair.getPrivate(), certificate, relatedAlg, mainAlg);
+        }
 
         AsymmetricKeyParameter relatedKey = PrivateKeyFactory.createKey(relatedKeyPair.getPrivate().getEncoded());
         AsymmetricKeyParameter mainKey = PrivateKeyFactory.createKey(mainKeyPair.getPrivate().getEncoded());
 
-        // ALG_1 = Related (first chain) key, ALG_2 = Main (second chain) key.
-        return new BcDefaultTlsCredentialedSigner(new TlsCryptoParameters(context), crypto,
-            relatedKey, mainKey, certificate,
-            SignatureScheme.getSignatureAndHashAlgorithm(SignatureScheme.ecdsa_secp256r1_sha256),
-            SignatureScheme.getSignatureAndHashAlgorithm(SignatureScheme.ecdsa_secp384r1_sha384));
+        return new BcDefaultTlsCredentialedSigner(new TlsCryptoParameters(context), (BcTlsCrypto)crypto,
+            relatedKey, mainKey, certificate, relatedAlg, mainAlg);
     }
 
     private static KeyPair generateEC(String curve) throws Exception
