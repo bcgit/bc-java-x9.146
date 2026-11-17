@@ -130,11 +130,15 @@ no alternative key it stops with `NO_PRIVATE_KEY`.
 - wolfSSL client: its own most preferred value that the server's answer contains; none is fatal
   (`MATCH_SUITE_ERROR`).
 - Draft (sec. 6.2, Figure 3), as BC implements it: the server follows the **client's** order, among
-  the values its credential and the client's `signature_algorithms` allow, and aborts with
-  `unsupported_cks_value` if the result is outside its own list (see `X9-DISCUSSION.md` item 1).
+  the values its credential and the client's `signature_algorithms` allow and that are in **both**
+  lists, and aborts with `unsupported_cks_value` if there is none (see `X9-DISCUSSION.md` items 1
+  and 3).
 
-Consequence: the wolfSSL example client always offers 3, 2, 1, so a draft server can only ever answer
-3. A wolfSSL-style server picks from its own list, so `--cks 2` on the server yields 2.
+Consequence: the wolfSSL example client always offers 3, 2, 1, so a draft server whose own list
+includes 3 always answers 3, wherever 3 sits in that list; a wolfSSL-style server takes the first
+value of its own list. A server list without 3 gives the same answer either way for these lists
+(`--cks 2` on the server yields 2), though the two can still differ when both lists hold 2 and 1 in
+opposite orders: the draft form follows the client's order, wolfSSL's the server's.
 
 ## 6. What is checked before choosing
 

@@ -103,15 +103,17 @@ issuer's alternate key. There is no "accept anything" mode.
 ### Selection behaviour worth knowing
 
 In the draft form the server runs the draft's Figure 2/3 algorithm on its credential, the client's
-`signature_algorithms` and the client's list: with a chimera certificate it takes 3 whenever the
-client offered 3 (wherever 3 sits in the client's list), and otherwise whichever of 2 and 1 the client
-listed first. Its own `--cks` list is not an input to that choice; it is a check on the outcome. So
-the handshake fails with `unsupported_cks_value(224)` - it does not fall back to a classic handshake -
-both when the lists share nothing (client `--cks 1` against server `--cks 2`) and when they overlap
-but the algorithm lands outside the server's list (client `--cks 3,2,1` against server `--cks 2,1`).
-A side that sends no `--cks` at all gets a classic handshake. The draft does not say which of fail or
-fallback is intended, nor whether the server's list should steer the choice; these are Bouncy
-Castle's readings, listed in [X9-DISCUSSION.md](X9-DISCUSSION.md) (items 1 and 3) for the X9 group.
+`signature_algorithms` and the values **both** sides listed, taken in the client's order: with a
+chimera certificate it takes 3 when 3 is in both lists (wherever 3 sits in the client's list), and
+otherwise whichever of 2 and 1 comes first in the client's list among those the server also allows.
+So a server's `--cks` list steers a capable client: client `--cks 3,2,1` against server `--cks 2,1`
+negotiates 2, against `--cks 1` it negotiates 1. The client does the same for client authentication,
+with the roles swapped. When the lists share nothing usable (client `--cks 1` against server
+`--cks 2`) the handshake fails with `unsupported_cks_value(224)` - it does not fall back to a classic
+handshake. A side that sends no `--cks` at all gets a classic handshake. The draft's figures consult
+only the peer's list and do not say what happens when the result is outside the selector's own list,
+nor whether fail or fallback is intended for disjoint lists; both are Bouncy Castle's readings,
+listed in [X9-DISCUSSION.md](X9-DISCUSSION.md) (items 1 and 3) for the X9 group.
 With `--dialect wolfssl` the server instead takes the first value of its own list that the client
 offered.
 
@@ -213,8 +215,8 @@ program so it dies with the adapter); using it is optional. The three adapters s
 
 ### Sample matrix
 
-[`matrix/2026-11-11-bc-wolfssl.md`](matrix/2026-11-11-bc-wolfssl.md) (and `.csv`) is a real run on
-2026-11-11: Bouncy Castle and wolfSSL 5.9.4, `--dialect auto,wolfssl`, over two chimera bundles with
+[`matrix/2026-11-17-bc-wolfssl.md`](matrix/2026-11-17-bc-wolfssl.md) (and `.csv`) is a real run on
+2026-11-17: Bouncy Castle and wolfSSL 5.9.4, `--dialect auto,wolfssl`, over two chimera bundles with
 the custom EKU OID removed (`bundles-noeku`, see `toolchain/README.md` Defect 2), the same
 ECC P-256 chain exactly as the SDK issues it, and two classic chains.
 [`matrix/2026-11-11-classic-peers.md`](matrix/2026-11-11-classic-peers.md) adds OpenSSL 3.5.9 for the
@@ -237,11 +239,11 @@ What the sample shows, beyond "it works":
 - **Who decides differs.** Client `1,2,3` against server `3,2,1` gives `3` for BC in the draft form
   (Figure 3 takes 3 whenever the peer advertised it), `3` for a BC server in the wolfSSL form (the
   server's order), and `1` for the wolfSSL example server (no list of its own: the client's first).
-- **The `(!)` cells in `bc -> bc [draft]`**: client `3,2,1` against a server restricted to `1`, `2`
-  or `2,1` fails with `unsupported_cks_value`, although the lists overlap. The draft's Figure 3 picks
-  from the certificate type and the client's list without consulting the server's own list; BC then
-  refuses a value outside its list rather than using it. The same lists negotiate fine in the
-  wolfSSL form. This is X9-DISCUSSION.md item 3.
+- **Overlapping lists negotiate within the overlap** in both wire forms: client `3,2,1` against a
+  server restricted to `1`, `2` or `2,1` gives 1, 2 and 2. In the draft form that is Bouncy Castle's
+  reading of Figure 3 (a value missing from the server's own list is treated like one the client did
+  not advertise), not something the figure spells out. This is X9-DISCUSSION.md item 3. The only
+  `(!)` cells left are the `sdk-as-issued` ones below.
 - **`sdk-as-issued`**: a BC client rejects the SDK's unmodified chimera `generic-server` certificate
   under CKS 2 and 3 (`bad_certificate`: the alternative signature does not cover the custom EKU OID),
   while a wolfSSL client accepts it. CKS 1 and the classic handshake are unaffected.

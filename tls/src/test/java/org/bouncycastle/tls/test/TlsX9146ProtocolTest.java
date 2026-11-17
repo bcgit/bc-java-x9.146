@@ -619,8 +619,8 @@ public class TlsX9146ProtocolTest
         assertEquals("expected unsupported_cks_value", AlertDescription.unsupported_cks_value, alert);
     }
 
-    // Disjoint lists, local-policy side: the client allows only native(1); with both chimera algorithms
-    // usable the selection lands on 1, which the SERVER's own list ({2}) excludes. BC aborts with
+    // Disjoint lists, local-policy side: the client allows only native(1) and the SERVER's own list is
+    // {2}, so no value is in both lists although both chimera algorithms are usable. BC aborts with
     // unsupported_cks_value rather than falling back to a classic handshake neither side asked for (the
     // draft is silent on fail-vs-fallback here; raised with the X9 group).
     public void testDisjointListsLocalPolicyFails()
