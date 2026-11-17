@@ -1,10 +1,10 @@
 # X9.146 CKS compatibility matrix
 
-Generated 2026-11-17 18:50 UTC by `misc/x9146-interop/run-matrix.sh` (Bouncy Castle X9.146 fork). TLS 1.3, server authentication.
+Generated 2026-11-17 19:35 UTC by `misc/x9146-interop/run-matrix.sh` (Bouncy Castle X9.146 fork). TLS 1.3, server authentication.
 
 Implementations:
 
-- `bc`: Bouncy Castle 1.86 X9.146 fork (85100bb6b8), X9146QtlsDemo; speaks: draft wolfssl 
+- `bc`: Bouncy Castle 1.86 X9.146 fork (ac1253db62), X9146QtlsDemo; speaks: draft wolfssl 
 - `wolfssl`: wolfSSL 5.9.4, examples/server/server and examples/client/client; speaks: wolfssl 
 
 How to read it:
@@ -30,12 +30,12 @@ How to read it:
 | `1` | `3,2,1` | 1 | 1 | 1 | 1 | n/a | n/a |
 | `2` | `3,2,1` | 2 | 2 | 2 | 2 | n/a | n/a |
 | `3` | `3,2,1` | 3 | 3 | 3 | 3 | n/a | n/a |
-| `3,2,1` | `1` | 1 | fail: general_error(117) from server (!) | 1 | n/a | 1 | n/a |
-| `3,2,1` | `2` | 2 | fail: general_error(117) from server (!) | 2 | n/a | 2 | n/a |
+| `3,2,1` | `1` | 1 | 1 | 1 | n/a | 1 | n/a |
+| `3,2,1` | `2` | 2 | 2 | 2 | n/a | 2 | n/a |
 | `3,2,1` | `3` | 3 | 3 | 3 | n/a | 3 | n/a |
 | `3,2,1` | `3,2,1` | 3 or 2 or 1 | 3 | 3 | 3 | 3 | 3 |
 | `1,2,3` | `3,2,1` | 1 or 2 or 3 | 3 | 3 | 1 | n/a | n/a |
-| `3,2,1` | `2,1` | 2 or 1 | fail: general_error(117) from server (!) | 2 | n/a | 2 | n/a |
+| `3,2,1` | `2,1` | 2 or 1 | 2 | 2 | n/a | 2 | n/a |
 | `2` | `1` | fail | fail: general_error(117) from server | fail: handshake_failure(40) from server | n/a | n/a | n/a |
 | `1` | `2` | fail | fail: general_error(117) from server | fail: handshake_failure(40) from server | n/a | n/a | n/a |
 | `3` | `2,1` | fail | fail: general_error(117) from server | fail: handshake_failure(40) from server | n/a | n/a | n/a |
@@ -53,12 +53,12 @@ How to read it:
 | `1` | `3,2,1` | 1 | 1 | 1 | 1 | n/a | n/a |
 | `2` | `3,2,1` | 2 | 2 | 2 | 2 | n/a | n/a |
 | `3` | `3,2,1` | 3 | 3 | 3 | 3 | n/a | n/a |
-| `3,2,1` | `1` | 1 | fail: general_error(117) from server (!) | 1 | n/a | 1 | n/a |
-| `3,2,1` | `2` | 2 | fail: general_error(117) from server (!) | 2 | n/a | 2 | n/a |
+| `3,2,1` | `1` | 1 | 1 | 1 | n/a | 1 | n/a |
+| `3,2,1` | `2` | 2 | 2 | 2 | n/a | 2 | n/a |
 | `3,2,1` | `3` | 3 | 3 | 3 | n/a | 3 | n/a |
 | `3,2,1` | `3,2,1` | 3 or 2 or 1 | 3 | 3 | 3 | 3 | 3 |
 | `1,2,3` | `3,2,1` | 1 or 2 or 3 | 3 | 3 | 1 | n/a | n/a |
-| `3,2,1` | `2,1` | 2 or 1 | fail: general_error(117) from server (!) | 2 | n/a | 2 | n/a |
+| `3,2,1` | `2,1` | 2 or 1 | 2 | 2 | n/a | 2 | n/a |
 | `2` | `1` | fail | fail: general_error(117) from server | fail: handshake_failure(40) from server | n/a | n/a | n/a |
 | `1` | `2` | fail | fail: general_error(117) from server | fail: handshake_failure(40) from server | n/a | n/a | n/a |
 | `3` | `2,1` | fail | fail: general_error(117) from server | fail: handshake_failure(40) from server | n/a | n/a | n/a |
@@ -76,12 +76,12 @@ How to read it:
 | `1` | `3,2,1` | 1 | 1 | 1 | 1 | n/a | n/a |
 | `2` | `3,2,1` | 2 | fail: bad_certificate(42) from client (!) | fail: bad_certificate(42) from client (!) | fail: bad_certificate(42) from client (!) | n/a | n/a |
 | `3` | `3,2,1` | 3 | fail: bad_certificate(42) from client (!) | fail: bad_certificate(42) from client (!) | fail: bad_certificate(42) from client (!) | n/a | n/a |
-| `3,2,1` | `1` | 1 | fail: general_error(117) from server (!) | 1 | n/a | 1 | n/a |
-| `3,2,1` | `2` | 2 | fail: general_error(117) from server (!) | fail: bad_certificate(42) from client (!) | n/a | 2 | n/a |
+| `3,2,1` | `1` | 1 | 1 | 1 | n/a | 1 | n/a |
+| `3,2,1` | `2` | 2 | fail: bad_certificate(42) from client (!) | fail: bad_certificate(42) from client (!) | n/a | 2 | n/a |
 | `3,2,1` | `3` | 3 | fail: bad_certificate(42) from client (!) | fail: bad_certificate(42) from client (!) | n/a | 3 | n/a |
 | `3,2,1` | `3,2,1` | 3 or 2 or 1 | fail: bad_certificate(42) from client (!) | fail: bad_certificate(42) from client (!) | fail: bad_certificate(42) from client (!) | 3 | 3 |
 | `1,2,3` | `3,2,1` | 1 or 2 or 3 | fail: bad_certificate(42) from client (!) | fail: bad_certificate(42) from client (!) | 1 | n/a | n/a |
-| `3,2,1` | `2,1` | 2 or 1 | fail: general_error(117) from server (!) | fail: bad_certificate(42) from client (!) | n/a | 2 | n/a |
+| `3,2,1` | `2,1` | 2 or 1 | fail: bad_certificate(42) from client (!) | fail: bad_certificate(42) from client (!) | n/a | 2 | n/a |
 | `2` | `1` | fail | fail: general_error(117) from server | fail: handshake_failure(40) from server | n/a | n/a | n/a |
 | `1` | `2` | fail | fail: general_error(117) from server | fail: handshake_failure(40) from server | n/a | n/a | n/a |
 | `3` | `2,1` | fail | fail: general_error(117) from server | fail: handshake_failure(40) from server | n/a | n/a | n/a |

@@ -95,8 +95,8 @@ An implementation is two adapter scripts with a fixed contract (`server <bundle>
 <cks-list>` and `client <bundle> <use-case> <host> <port> <cks-list>`, each printing a `RESULT` line),
 so another library is added without changing the runner. Adapters for Bouncy Castle, the wolfSSL
 example programs and stock OpenSSL (a peer without X9.146) are in `misc/x9146-interop/adapters/`. A
-run from 2026-11-17 (after the Post-Edits alignment) is committed as
-[`misc/x9146-interop/matrix/2026-11-17-bc-wolfssl-postedits.md`](misc/x9146-interop/matrix/2026-11-17-bc-wolfssl-postedits.md).
+run from 2026-11-17 is committed as
+[`misc/x9146-interop/matrix/2026-11-17-bc-wolfssl.md`](misc/x9146-interop/matrix/2026-11-17-bc-wolfssl.md).
 
 Building wolfSSL, the x9pki tools and the bundles without root is scripted in
 [`misc/x9146-interop/toolchain/`](misc/x9146-interop/toolchain/README.md). It uses the
@@ -114,7 +114,7 @@ that differs from the 2026-07-21 draft, so the two cannot complete a CKS handsha
 | Server's choice | in the first CertificateEntry of Certificate | in EncryptedExtensions |
 | CKS 3 signatures | ExtendedCertificateVerify: two schemes, two signatures | one CertificateVerify with a combined `0xFExx` scheme |
 | Client authentication | negotiated separately (CertificateRequest / client Certificate) | the server-authentication value is reused |
-| Who decides | Figure 3: 3 if the client offered it, else the client's order of 2 and 1 | the server's list order (the example server has none and takes the client's first value) |
+| Who decides | Figure 3 over the values both sides listed: 3 if it is one of them, else the client's order of 2 and 1 | the server's list order (the example server has none and takes the client's first value) |
 
 To test against wolfSSL anyway, Bouncy Castle has an opt-in **wolfSSL dialect** that speaks wolfSSL's
 form: `--dialect wolfssl` in the demo, `TlsPeer.getCertificateKeySelectionDialect()` or the property

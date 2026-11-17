@@ -130,6 +130,29 @@ public class X9146QtlsDemoTest
         r.assertFail("handshake_failure(40)", "local", "peer");
     }
 
+    public void testServerListSteersWithinOverlap()
+        throws Exception
+    {
+        // The lists overlap but the server's excludes hybrid(3): selection runs over the values both sides
+        // listed, in the client's order, so the server's list steers a capable client down to 2 or 1.
+        round(new String[]{ "--cks", "1" }, new String[]{ "--cks", "3,2,1" }).assertOk(1, "ecdsa_secp256r1_sha256",
+            "-");
+        round(new String[]{ "--cks", "2" }, new String[]{ "--cks", "3,2,1" }).assertOk(2, "-", "mldsa44");
+        round(new String[]{ "--cks", "2,1" }, new String[]{ "--cks", "3,2,1" }).assertOk(2, "-", "mldsa44");
+    }
+
+    public void testClientListSteersClientAuthWithinOverlap()
+        throws Exception
+    {
+        // Client-authentication leg: the server's CertificateRequest offers 3,2,1, the client's own list
+        // excludes hybrid(3), so the client authenticates under the first shared value in the server's order.
+        Round r = round(new String[]{ "--cks", "3,2,1", "--client-auth" },
+            new String[]{ "--cks", "2,1", "--bundle", bundle.getPath(), "--use-case", "generic-client" });
+        r.assertOk(2, "-", "mldsa44");
+        assertTrue(r.serverResult, r.serverResult.indexOf(" client_cks=2 ") > 0);
+        assertTrue(r.clientResult, r.clientResult.indexOf(" client_cks=2 ") > 0);
+    }
+
     public void testClientAuthHybrid()
         throws Exception
     {
