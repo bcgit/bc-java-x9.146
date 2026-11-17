@@ -3,7 +3,8 @@
 ANSI X9.146 lets a TLS 1.3 endpoint authenticate with a certificate that carries a second
 (post-quantum) key, and negotiate which of the keys sign the handshake. The negotiation is the
 Certificate Key Selection (CKS) extension, `certificate_key_selection`. This fork of Bouncy Castle
-implements the 2026-07-21 draft in the `tls` module, and ships a demo client and server, a
+implements the X9.146 QTLS-20260721 *Post-Edits* draft (the text balloted as X9F5/26 LB #3) in the
+`tls` module, and ships a demo client and server, a
 compatibility matrix runner and interop reports in [`misc/x9146-interop/`](misc/x9146-interop/README.md).
 
 ## What is implemented
@@ -18,10 +19,11 @@ The CKS values of draft sec. 6.1 (`org.bouncycastle.tls.CertificateKeySelectionT
 | 3 | `chimera_hybrid` | chimera | both keys, ExtendedCertificateVerify |
 | 4 | `composite_hybrid` | composite | one composite signature |
 | 5 | `related_certs_hybrid` | related certificates pair ([RFC 9763](https://www.rfc-editor.org/rfc/rfc9763)) | both certificates' keys, ExtendedCertificateVerify |
-| 6 | `addpsk_with_default` | standard, plus an external PSK ([RFC 8773](https://www.rfc-editor.org/rfc/rfc8773)) | native key |
+| 6 | `addpsk_with_default` | standard, plus an external PSK ([RFC 9973](https://www.rfc-editor.org/rfc/rfc9973)) | native key |
 | 7, 8 | `addpsk_with_chimera_native` / `_alternative` | chimera, plus an external PSK | native / alternative key |
 | 9 | `addpsk_with_composite` | composite, plus an external PSK | one composite signature |
-| 10, 11 | `addpsk_with_related_main` / `_related` | related pair, plus an external PSK | Main / Related certificate key |
+| 10 | `addpsk_with_related_related` | related pair, plus an external PSK | Related certificate key |
+| 11 | `addpsk_with_related_main` | related pair, plus an external PSK | Main certificate key |
 
 - The setup and selection algorithm of draft sec. 6.2 (Figures 2 and 3) picks the value from the
   authenticating credential's certificate type, the peer's `signature_algorithms` and the peer's CKS
@@ -32,8 +34,11 @@ The CKS values of draft sec. 6.1 (`org.bouncycastle.tls.CertificateKeySelectionT
   alternative key.
 - Composite (4, 9) runs on the JCA crypto stack, for the ML-DSA-44 + ECDSA P-256 code point; the
   other values run on the lightweight (`BcTlsCrypto`) stack.
-- The extension code point (`0xff92`) and the new alert `unsupported_cks_value` (224) are provisional
-  until IANA assigns them.
+- The extension code point (`0xff92`) is provisional until IANA assigns one. The draft defines no
+  alerts of its own (sec. 6.5): every X9.146 failure - an unadvertised or unusable CKS value, an
+  algorithm the peer cannot verify, a Related pair whose RFC 9763 binding does not check - is sent as
+  `general_error(117)` from [RFC 9846](https://www.rfc-editor.org/rfc/rfc9846), with the cause in
+  the local exception message.
 - Tests: `TlsX9146ProtocolTest`, `TlsX9146CompositeVerifierTest` and `TlsX9146WolfSSLDialectTest` in
   `tls/src/test/java/org/bouncycastle/tls/test/`, run by `./gradlew :tls:test`. Their certificates
   are in `tls/src/test/resources/org/bouncycastle/tls/test/x9146/`.
@@ -68,7 +73,7 @@ Each side prints one machine-readable line and exits 0 on success:
 
 ```
 RESULT role=client status=ok negotiated_cks=3 version=TLSv1.3 cipher=TLS_AES_128_GCM_SHA256 sigalg=ecdsa_secp256r1_sha256 alt_sigalg=mldsa44
-RESULT role=client status=fail alert=unsupported_cks_value(224) side=peer
+RESULT role=client status=fail alert=general_error(117) side=peer
 ```
 
 All options (mutual authentication, individual key and certificate files, `--verbose` with the hex of

@@ -108,7 +108,7 @@ public class X9146QtlsDemoTest
     {
         // A chimera credential can only be used under 3, 2 or 1; the client accepts none of them.
         Round r = round(new String[]{ "--cks", "3,2,1" }, new String[]{ "--cks", "0" });
-        r.assertFail("unsupported_cks_value(224)", "local", "peer");
+        r.assertFail("general_error(117)", "local", "peer");
     }
 
     public void testDisjointLocalPolicyFails()
@@ -117,7 +117,17 @@ public class X9146QtlsDemoTest
         // The client allows only native(1), the server only alternative(2): no common value, so the
         // handshake aborts rather than falling back to a classic one (see the X9 discussion notes).
         Round r = round(new String[]{ "--cks", "2" }, new String[]{ "--cks", "1" });
-        r.assertFail("unsupported_cks_value(224)", "local", "peer");
+        r.assertFail("general_error(117)", "local", "peer");
+    }
+
+    public void testWolfSSLDialectDisjointFails()
+        throws Exception
+    {
+        // The wolfSSL form has no general_error: a server that finds no common value fails the way
+        // wolfSSL does (MATCH_SUITE_ERROR, sent as handshake_failure).
+        Round r = round(new String[]{ "--dialect", "wolfssl", "--cks", "2" },
+            new String[]{ "--dialect", "wolfssl", "--cks", "1" });
+        r.assertFail("handshake_failure(40)", "local", "peer");
     }
 
     public void testClientAuthHybrid()
@@ -183,6 +193,26 @@ public class X9146QtlsDemoTest
         int status = X9146QtlsDemo.run(new String[]{ "client", "--trust", "x", "--dialect", "wolfssl", "--cks", "3,0" },
             out.stream(), new PrintStream(new ByteArrayOutputStream()));
         assertEquals(3, status);
+    }
+
+    public void testRelatedPskNames()
+    {
+        // Post-Edits draft numbering: 10 = addpsk_with_related_related, 11 = addpsk_with_related_main.
+        assertEquals("10", unsupportedCksValue("addpsk_with_related_related"));
+        assertEquals("11", unsupportedCksValue("addpsk_with_related_main"));
+    }
+
+    // The demo stops at CKS 3, so a PSK value is rejected with a message naming its number and name.
+    private static String unsupportedCksValue(String name)
+    {
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int status = X9146QtlsDemo.run(new String[]{ "client", "--trust", "x", "--cks", name },
+            new Capture().stream(), new PrintStream(err));
+        assertEquals(3, status);
+        String text = err.toString();
+        int at = text.indexOf("CKS ");
+        assertTrue(text, at >= 0 && text.indexOf(" (cks_" + name + ")", at) > 0);
+        return text.substring(at + 4, text.indexOf(' ', at + 4));
     }
 
     public void testUnsupportedCks()

@@ -81,7 +81,7 @@ Progress goes to stderr. Stdout carries only machine-readable lines: the server 
 
 ```
 RESULT role=client status=ok negotiated_cks=3 version=TLSv1.3 cipher=TLS_AES_128_GCM_SHA256 sigalg=ecdsa_secp256r1_sha256 alt_sigalg=mldsa44
-RESULT role=client status=fail alert=unsupported_cks_value(224) side=peer
+RESULT role=client status=fail alert=general_error(117) side=peer
 ```
 
 - `negotiated_cks` - CKS value used for server authentication (`0` = classic). With `--client-auth`,
@@ -106,7 +106,8 @@ In the draft form the server runs the draft's Figure 2/3 algorithm on its creden
 `signature_algorithms` and the client's list: with a chimera certificate it takes 3 whenever the
 client offered 3 (wherever 3 sits in the client's list), and otherwise whichever of 2 and 1 the client
 listed first. Its own `--cks` list is not an input to that choice; it is a check on the outcome. So
-the handshake fails with `unsupported_cks_value(224)` - it does not fall back to a classic handshake -
+the handshake fails with `general_error(117)` (the draft's `unsupported_cks_value`, which the
+Post-Edits draft sends as `general_error`) - it does not fall back to a classic handshake -
 both when the lists share nothing (client `--cks 1` against server `--cks 2`) and when they overlap
 but the algorithm lands outside the server's list (client `--cks 3,2,1` against server `--cks 2,1`).
 A side that sends no `--cks` at all gets a classic handshake. The draft does not say which of fail or
@@ -238,7 +239,7 @@ What the sample shows, beyond "it works":
   (Figure 3 takes 3 whenever the peer advertised it), `3` for a BC server in the wolfSSL form (the
   server's order), and `1` for the wolfSSL example server (no list of its own: the client's first).
 - **The `(!)` cells in `bc -> bc [draft]`**: client `3,2,1` against a server restricted to `1`, `2`
-  or `2,1` fails with `unsupported_cks_value`, although the lists overlap. The draft's Figure 3 picks
+  or `2,1` fails (`unsupported_cks_value` in the draft's terms, `general_error(117)` on the wire), although the lists overlap. The draft's Figure 3 picks
   from the certificate type and the client's list without consulting the server's own list; BC then
   refuses a value outside its list rather than using it. The same lists negotiate fine in the
   wolfSSL form. This is X9-DISCUSSION.md item 3.

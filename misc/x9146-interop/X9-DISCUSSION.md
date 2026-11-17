@@ -1,8 +1,15 @@
 # X9.146 QTLS - points to raise with the X9 group
 
-Items found while building the Bouncy Castle QTLS demo and interop tooling, where the draft
-(2026-07-21) leaves the behaviour open and Bouncy Castle has had to pick one. Each entry says what
-BC does today, so other implementations can compare.
+Items found while building the Bouncy Castle QTLS demo and interop tooling, where the draft leaves
+the behaviour open and Bouncy Castle has had to pick one. Each entry says what BC does today, so
+other implementations can compare.
+
+**Draft tracked.** Since 2026-11-17 BC follows *X9.146 QTLS-20260721 - Post-Edits - Clean*, the text
+balloted as X9F5/26 LB #3 (closed 2026-11-03). Against the earlier 2026-07-21 (JJS) text that means:
+`addpsk_with_related_related` is 10 and `addpsk_with_related_main` is 11 (they were the other way
+round), and every X9.146 failure is sent as `general_error(117)` from RFC 9846 instead of the
+provisional `unsupported_cks_value(224)` / `unrelated_certificates(225)` and the `handshake_failure`
+BC used for `unsupported_algorithm`. Items 4-10 below are inconsistencies still present in that text.
 
 ## 1. Disjoint CKS lists: fail or fall back to a classic handshake?
 
@@ -17,7 +24,8 @@ advertise, and Figures 2/3 define `unsupported_cks_value` for a value the *peer*
 They do not say what the selecting side does when the value the peer's list leads to is excluded by its
 *own* list: abort, or omit the extension and complete a standard RFC 8446 handshake.
 
-**What BC does (since this change).** Abort with `unsupported_cks_value` (provisional code 224), on
+**What BC does (since this change).** Abort (the draft's `unsupported_cks_value`, sent as
+`general_error(117)` since the Post-Edits draft), on
 the server-authentication and the client-authentication legs alike. Previously BC fell back to a
 classic handshake (`negotiated_cks = 0`).
 
@@ -66,8 +74,8 @@ Figure 3 keeps 3 whenever both algorithms are usable and the *peer* advertised 3
 or 1 happens only when the peer did not. The selecting side's own list is not an input to either
 figure. So the algorithm lands on 3, which the server's configuration excludes.
 
-**What BC does.** The same as item 1: it will not use a value outside its own list, and aborts with
-`unsupported_cks_value`. The matrix shows it as the `(!)` cells of the `bc -> bc [draft]` column
+**What BC does.** The same as item 1: it will not use a value outside its own list, and aborts (draft
+`unsupported_cks_value`, on the wire `general_error(117)`). The matrix shows it as the `(!)` cells of the `bc -> bc [draft]` column
 (`3,2,1` against `1`, `2` and `2,1`; see `matrix/2026-11-11-bc-wolfssl.md`). The practical effect is
 that in the draft form a server's list cannot be used to steer a capable client down to 2 or 1 - only
 the client's list can. wolfSSL's form does it the other way round (first value of the server's list
@@ -81,3 +89,96 @@ that the selector's list is only a check on the outcome would save implementers 
 
 **Where in BC.** `TlsUtils.selectCertificateKeySelection` (the "Local policy" check at the end);
 reproduce with `bc-qtls-server.sh --cks 2,1` and `bc-qtls-client.sh --cks 3,2,1`.
+
+## 4. The figures and the text still name the alerts sec. 6.5 removed
+
+**Situation.** Sec. 6.5 of the Post-Edits draft says QTLS "does not define new values for the Alert
+interface and uses the general error defined in RFC 9846: general_error (117)". Figures 2/3, the
+sec. 6.2 prose, sec. 8.3 and sec. 9.4/9.5 still say `unsupported_cks_value` and
+`unsupported_algorithm`, and the sec. 9.4 Certificate-creation pseudo-code says
+`unsupported_certificate`; none of these has a code point.
+
+**What BC does.** Sends `general_error(117)` for every one of them (and for a failed RFC 9763
+relation check, which earlier drafts called `unrelated_certificates`), with a distinct local message
+per cause so a log still says which check failed. The wolfSSL dialect sends `handshake_failure(40)`,
+which is what wolfSSL itself sends for a CKS mismatch.
+
+**Question for the group.** Replace the remaining alert names with `general_error`, or say once in
+sec. 6.5 that every alert name in the figures maps to it.
+
+## 5. Sec. 9.4 pseudo-code: ALG_1 = Main, and Main chain first
+
+**Situation.** The enum, Table 3, Table 5 and sec. 9.4 prose make `addpsk_with_related_related (10)`
+the starting PSK value, signed with ALG_1, and 10 uses the Related certificate's key - so ALG_1 is the
+Related key. Sec. 9.5's ExtendedCertificateVerify order (Related first) and sec. 9.4.1's chain order
+(Related chain first, Main chain second) agree. The sec. 9.4 Certificate-creation pseudo-code instead
+sets `ALG_1 <- main_cert_algorithm`, `ALG_2 <- related_cert_algorithm` and emits
+`main_chain || related_chain`.
+
+**What BC does.** Follows the enum, the tables and the prose: ALG_1 = Related, Related chain first;
+Related + PSK starts at 10 (Related key) and rewrites to 11 (Main key) when the peer cannot verify the
+Related key's algorithm.
+
+**Question for the group.** Fix the pseudo-code to `ALG_1 <- related_cert_algorithm` and
+`related_chain || main_chain`.
+
+## 6. Table 5 lost the Related + PSK row for "both algorithms supported"
+
+**Situation.** Table 5 has a Chimera + PSK row for both algorithms supported (-> 7, ALG_1 + PSK) but
+the Post-Edits table no longer has the matching Related + PSK row (the JJS text had it, -> 10). Only
+the "ALG_1 only" (-> 10) and "ALG_2 only" (-> 11) rows remain.
+
+**What BC does.** Figure 3 (unchanged) prefers ALG_1, so with both algorithms usable BC selects 10.
+
+**Question for the group.** Restore the row, or say if dropping it was intended.
+
+## 7. Where the CKS extension appears: Table 4 vs the text
+
+**Situation.** Table 4 (sec. 6.1.5) now lists the extension's messages as `CH, SH, CT`. Sec. 6.1 and
+the handshake-rule sections put the list in ClientHello and CertificateRequest and the selected value
+in the Certificate message; nothing is ever carried in ServerHello, and CertificateRequest is missing
+from the table. Sec. 8.3 also says the Certificate may carry the value only if it "was present in the
+Client Hello or the Server Hello messages".
+
+**What BC does.** CH and CR (lists), CT (selected value, first CertificateEntry). Never SH.
+
+**Question for the group.** Table 4 should read `CH, CR, CT`; in sec. 8.3, "Server Hello" probably
+means CertificateRequest.
+
+## 8. Certificate carries one value, but the type has a 2-octet floor
+
+**Situation.** Sec. 6.1 defines the extension body as `KeySelection signature_identifier<2..2^16-1>`.
+`KeySelection` is one octet, so the floor means at least two values - but the Certificate message
+carries exactly one selected value, which that type cannot hold.
+
+**What BC does.** Uses the two-octet length prefix the type implies in all three messages, without
+enforcing the floor: in Certificate it writes and accepts exactly one value (length 1) and rejects any
+other count with `decode_error`.
+
+**Question for the group.** Lower the floor to 1 (or give the Certificate message its own
+single-value form).
+
+## 9. chimera_native "ignores" the extensions, but chain validation checks whenever supported
+
+**Situation.** Sec. 8.3 says when a chimera certificate is used without the chimera values, "no special
+process shall be used or relied upon that leverages the extra information in the certificate's
+extensions", and `chimera_native (1)` reads the same way. Sec. 8.6 (unchanged from the JJS text) says
+a relying party validates the alternate signature of each chain certificate "if and only if the
+alternate signature algorithm is supported", with no reference to the CKS value.
+
+**What BC does.** Checks alternative chain signatures only under CKS 2 and 3 (the values whose
+CertificateVerify uses the alternative key). wolfSSL checks them under 1 as well (item 2).
+
+**Question for the group.** Which reading is intended?
+
+## 10. Smaller points from the Post-Edits diff
+
+- Sec. 9.4 (Post-Edits) dropped the paragraph letting an authenticating party omit certificates that
+  the Related and Main chains share, with the relying party borrowing them from the Main chain. BC
+  never implemented the omission: it requires both chains in full, so nothing changes for BC; but if
+  the removal was accidental, implementations that do omit will not interoperate with BC.
+- Sec. 9.4 also dropped the 0707-era `inappropriate_fallback (86)` sentence; the remaining sentence
+  says `unsupported_algorithm`. BC sends `general_error` (item 4).
+- The Classic Certificates paragraph of sec. 6.1.1 no longer says what 0 / 6 mean with a chimera
+  certificate (previously: the chimera extensions are ignored). BC treats a chimera certificate under
+  0 / 6 as a classic one, native key only, as before.

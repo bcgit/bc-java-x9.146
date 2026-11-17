@@ -49,7 +49,7 @@ import org.bouncycastle.util.Strings;
  * per connection, e.g.
  * <pre>
  * RESULT role=client status=ok negotiated_cks=3 version=TLSv1.3 cipher=TLS_AES_128_GCM_SHA256 sigalg=ecdsa_secp256r1_sha256 alt_sigalg=mldsa44
- * RESULT role=client status=fail alert=unsupported_cks_value(121) side=peer
+ * RESULT role=client status=fail alert=general_error(117) side=peer
  * </pre>
  * {@code negotiated_cks} is the CKS value used for server authentication ({@code 0} for a classic
  * handshake); {@code sigalg} / {@code alt_sigalg} are the schemes of the server's native and alternate

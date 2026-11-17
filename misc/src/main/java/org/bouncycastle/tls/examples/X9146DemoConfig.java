@@ -395,8 +395,8 @@ class X9146DemoConfig
             {"7", "addpsk_with_chimera_native", "cks_addpsk_with_chimera_native"},
             {"8", "addpsk_with_chimera_alternative", "cks_addpsk_with_chimera_alternative"},
             {"9", "addpsk_with_composite", "cks_addpsk_with_composite"},
-            {"10", "addpsk_with_related_main", "cks_addpsk_with_related_main"},
-            {"11", "addpsk_with_related_related", "cks_addpsk_with_related_related"}
+            {"10", "addpsk_with_related_related", "cks_addpsk_with_related_related"},
+            {"11", "addpsk_with_related_main", "cks_addpsk_with_related_main"}
     };
 
     private static int cksValue(String token)
