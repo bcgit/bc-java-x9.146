@@ -641,6 +641,158 @@ public class TlsX9146ProtocolTest
         assertEquals("expected unsupported_cks_value", AlertDescription.unsupported_cks_value, alert);
     }
 
+    // Overlapping lists, server-authentication leg. Figures 2/3 consult only the peer's list, so a chimera
+    // server whose own list excludes 3 would land on 3 against a client offering {3, 2, 1} and then have
+    // to refuse it. BC runs the selection over the intersection of the two lists instead (a value missing
+    // locally is treated like one the peer did not advertise), so Figure 3 takes its downgrade branch.
+    public void testOverlappingListsServerNativeOnly()
+        throws Exception
+    {
+        runOverlappingServerLeg(new short[]{ CertificateKeySelectionType.cks_chimera_native },
+            CertificateKeySelectionType.cks_chimera_native);
+    }
+
+    public void testOverlappingListsServerAlternateOnly()
+        throws Exception
+    {
+        runOverlappingServerLeg(new short[]{ CertificateKeySelectionType.cks_chimera_alternative },
+            CertificateKeySelectionType.cks_chimera_alternative);
+    }
+
+    // Server list {2, 1}, client list {3, 2, 1}: the client's order decides between the two shared values.
+    public void testOverlappingListsServerAlternateAndNative()
+        throws Exception
+    {
+        runOverlappingServerLeg(new short[]{ CertificateKeySelectionType.cks_chimera_alternative,
+            CertificateKeySelectionType.cks_chimera_native }, CertificateKeySelectionType.cks_chimera_alternative);
+    }
+
+    // The same three cases on the client-authentication leg: the server's CertificateRequest offers
+    // {3, 2, 1}, the chimera client's own list excludes 3.
+    public void testOverlappingListsClientNativeOnly()
+        throws Exception
+    {
+        runOverlappingClientLeg(new short[]{ CertificateKeySelectionType.cks_chimera_native },
+            CertificateKeySelectionType.cks_chimera_native);
+    }
+
+    public void testOverlappingListsClientAlternateOnly()
+        throws Exception
+    {
+        runOverlappingClientLeg(new short[]{ CertificateKeySelectionType.cks_chimera_alternative },
+            CertificateKeySelectionType.cks_chimera_alternative);
+    }
+
+    public void testOverlappingListsClientAlternateAndNative()
+        throws Exception
+    {
+        runOverlappingClientLeg(new short[]{ CertificateKeySelectionType.cks_chimera_alternative,
+            CertificateKeySelectionType.cks_chimera_native }, CertificateKeySelectionType.cks_chimera_alternative);
+    }
+
+    // PSK hybrid, same rule (editor item ED-9): the client offers 7 and 8, the chimera server's own list
+    // has 8 but not 7, so the server rewrites 7 -> 8 exactly as if the client had not advertised 7.
+    public void testPskHybridRewriteWhenLocalListExcludesNative()
+        throws Exception
+    {
+        CertificateKeySelection clientCks = cksOf(new short[]{ CertificateKeySelectionType.cks_default,
+            CertificateKeySelectionType.cks_addpsk_with_default,
+            CertificateKeySelectionType.cks_addpsk_with_chimera_native,
+            CertificateKeySelectionType.cks_addpsk_with_chimera_alternative });
+        CertificateKeySelection serverCks = cksOf(new short[]{ CertificateKeySelectionType.cks_default,
+            CertificateKeySelectionType.cks_addpsk_with_default,
+            CertificateKeySelectionType.cks_addpsk_with_chimera_alternative });
+
+        HandshakeResult result = runX9146Handshake(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            serverCks, clientCks).withPskHybrid());
+
+        assertTrue("client did not negotiate cert+extern-PSK", result.client.isNegotiatedCertWithExternPSK());
+        assertEquals("expected rewrite to cks_addpsk_with_chimera_alternative (client)",
+            CertificateKeySelectionType.cks_addpsk_with_chimera_alternative, result.client.getNegotiatedCksCode());
+        assertEquals("expected rewrite to cks_addpsk_with_chimera_alternative (server)",
+            CertificateKeySelectionType.cks_addpsk_with_chimera_alternative, result.server.getNegotiatedCksCode());
+    }
+
+    // ...and the rewritten value must itself be in both lists: the client offers 7 and 8, the server's own
+    // list has neither, so there is nothing to rewrite to and the handshake aborts (a negotiated PSK
+    // hybrid is never downgraded to a certificate-only mode).
+    public void testPskHybridNoRewriteTargetInLocalListFails()
+        throws Exception
+    {
+        CertificateKeySelection clientCks = cksOf(new short[]{ CertificateKeySelectionType.cks_default,
+            CertificateKeySelectionType.cks_chimera_hybrid,
+            CertificateKeySelectionType.cks_addpsk_with_chimera_native,
+            CertificateKeySelectionType.cks_addpsk_with_chimera_alternative });
+        CertificateKeySelection serverCks = cksOf(new short[]{ CertificateKeySelectionType.cks_default,
+            CertificateKeySelectionType.cks_chimera_hybrid });
+
+        short alert = runX9146ExpectClientFatal(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            serverCks, clientCks).withPskHybrid());
+
+        assertEquals("expected unsupported_cks_value", AlertDescription.unsupported_cks_value, alert);
+    }
+
+    // Related pair + PSK: the server's own list has 11 but not 10, so 10 -> 11 is taken on the local list.
+    public void testRelatedPairPskRewriteWhenLocalListExcludesMain()
+        throws Exception
+    {
+        CertificateKeySelection serverCks = cksOf(new short[]{ CertificateKeySelectionType.cks_default,
+            CertificateKeySelectionType.cks_related_certs_hybrid,
+            CertificateKeySelectionType.cks_addpsk_with_related_related });
+
+        HandshakeResult result = runX9146Handshake(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            serverCks, relatedPskCks()).withRelatedPair().withPskHybrid());
+
+        assertTrue("client did not negotiate cert+extern-PSK", result.client.isNegotiatedCertWithExternPSK());
+        assertEquals("expected rewrite to cks_addpsk_with_related_related (client)",
+            CertificateKeySelectionType.cks_addpsk_with_related_related, result.client.getNegotiatedCksCode());
+        assertEquals("expected rewrite to cks_addpsk_with_related_related (server)",
+            CertificateKeySelectionType.cks_addpsk_with_related_related, result.server.getNegotiatedCksCode());
+    }
+
+    private void runOverlappingServerLeg(short[] serverList, short expectedCks)
+        throws Exception
+    {
+        CertificateKeySelection clientCks = cksOf(new short[]{ CertificateKeySelectionType.cks_chimera_hybrid,
+            CertificateKeySelectionType.cks_chimera_alternative, CertificateKeySelectionType.cks_chimera_native });
+
+        HandshakeResult result = runX9146Handshake(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            cksOf(serverList), clientCks).withFixedDualAlgs());
+
+        assertEquals("server-auth CKS (client)", expectedCks, result.client.getNegotiatedCksCode());
+        assertEquals("server-auth CKS (server)", expectedCks, result.server.getNegotiatedCksCode());
+    }
+
+    private void runOverlappingClientLeg(short[] clientList, short expectedCks)
+        throws Exception
+    {
+        CertificateKeySelection requestCks = cksOf(new short[]{ CertificateKeySelectionType.cks_chimera_hybrid,
+            CertificateKeySelectionType.cks_chimera_alternative, CertificateKeySelectionType.cks_chimera_native });
+
+        HandshakeResult result = runX9146Handshake(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            fullChimeraCks(), cksOf(clientList)).withClientAuth(requestCks));
+
+        assertEquals("client-auth CKS (client)", expectedCks, result.client.getNegotiatedClientCksCode());
+        assertEquals("client-auth CKS (server)", expectedCks, result.server.getNegotiatedClientCksCode());
+    }
+
+    private static CertificateKeySelection cksOf(short[] codes)
+    {
+        Vector<KeySelection> list = new Vector<KeySelection>();
+        for (int i = 0; i < codes.length; ++i)
+        {
+            KeySelection[] all = KeySelection.values();
+            for (int j = 0; j < all.length; ++j)
+            {
+                if (all[j].getValue() == codes[i])
+                {
+                    list.add(all[j]);
+                }
+            }
+        }
+        return new CertificateKeySelection(list);
+    }
+
     // X9.146 Fig 2 [37]-[39]: a setup value outside {3, 7, 10} (here cks_default(0), Standard credential)
     // MUST be advertised by the peer -- a client list without 0 is a fatal unsupported_cks_value at setup.
     public void testStandardSetupGate()

@@ -3327,13 +3327,18 @@ public class TlsUtils
      * {@code unsupported_cks_value}) and is PROVISIONALLY mapped to {@code handshake_failure}.
      * <p>
      * {@code -1} (omit the extension, standard RFC 8446 processing) is returned only when X9.146 is not in
-     * play -- no credential, or either endpoint did not offer the extension. When both endpoints offered
-     * it but local policy ({@code localSupported}) excludes the value the peer's list and the credential
-     * lead to (e.g. client list {1}, server list {2}), the handshake aborts with
-     * {@code unsupported_cks_value}: the sender must never use a value it did not itself advertise
-     * (sec. 6.1/8.5; whether rewritten values are exempt is an open editor question, ED-9), and falling
-     * back to a classic handshake neither side asked for would hide the mismatch. The draft is silent on
-     * fail-vs-fallback here; this is BC's choice, pending the X9 group.
+     * play -- no credential, or either endpoint did not offer the extension.
+     * <p>
+     * <b>Local list.</b> Figures 2/3 take only the peer's list as input, but the sender must never use a
+     * value it did not itself advertise (sec. 6.1/8.5). The selection is therefore run over the
+     * <em>intersection</em> of the two lists, kept in the peer's order: a value missing from
+     * {@code localSupported} is treated exactly like one the peer did not advertise. So a Chimera
+     * credential whose own list excludes 3 takes Figure 3's downgrade branch (peer list {3, 2, 1}, local
+     * list {2, 1} selects 2), and the 7-&gt;8 / 10-&gt;11 rewrites are taken, and their results required, on
+     * the same terms (editor item ED-9). When the two lists admit no usable value (e.g. client list {1},
+     * server list {2}) the handshake aborts with {@code unsupported_cks_value} rather than falling back to
+     * a classic handshake neither side asked for. The draft is silent on both points; this is BC's
+     * choice, pending the X9 group.
      *
      * @param credential     the authenticating credential; its native/alternate signers give ALG_1/ALG_2.
      * @param peerSigAlgs    the peer's {@code signature_algorithms} (SIG_ALGS in Figure 3); may be null.
@@ -3353,6 +3358,13 @@ public class TlsUtils
             // The Figure 2 peer-support gate below only applies between endpoints that both opted in.
             return -1;
         }
+
+        /*
+         * The figures consult only the peer's list; here every "did the peer advertise it" test is made
+         * against the values BOTH sides listed (in the peer's order), so a value the local list excludes
+         * takes the same branch as one the peer did not advertise.
+         */
+        int[] usable = intersectInPeerOrder(peerAdvertised, localSupported);
 
         SignatureAndHashAlgorithm alg1 = credential.getSignatureAndHashAlgorithm();      // ALG_1 (native/primary)
         SignatureAndHashAlgorithm alg2 = credential.getAltSignatureAndHashAlgorithm();   // ALG_2 (alternate) or null
@@ -3415,7 +3427,7 @@ public class TlsUtils
         if (cks != CertificateKeySelectionType.cks_chimera_hybrid
             && cks != CertificateKeySelectionType.cks_addpsk_with_chimera_native
             && cks != CertificateKeySelectionType.cks_addpsk_with_related_main
-            && !containsInt(peerAdvertised, cks))
+            && !containsInt(usable, cks))
         {
             throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
         }
@@ -3457,7 +3469,7 @@ public class TlsUtils
             boolean preferredAlgOk = chimera ? alg1InSigAlgs : alg2InSigAlgs;
             boolean rewriteAlgOk = chimera ? alg2InSigAlgs : alg1InSigAlgs;
 
-            if (preferredAlgOk && containsInt(peerAdvertised, cks))
+            if (preferredAlgOk && containsInt(usable, cks))
             {
                 selected = cks;
             }
@@ -3466,7 +3478,7 @@ public class TlsUtils
                 selected = chimera
                     ? CertificateKeySelectionType.cks_addpsk_with_chimera_alternative
                     : CertificateKeySelectionType.cks_addpsk_with_related_related;
-                if (!containsInt(peerAdvertised, selected))
+                if (!containsInt(usable, selected))
                 {
                     // [29]-[30] / [41]-[42].
                     throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
@@ -3501,13 +3513,13 @@ public class TlsUtils
              */
             if (alg1InSigAlgs && alg2InSigAlgs)
             {
-                if (containsInt(peerAdvertised, CertificateKeySelectionType.cks_chimera_hybrid))
+                if (containsInt(usable, CertificateKeySelectionType.cks_chimera_hybrid))
                 {
                     selected = CertificateKeySelectionType.cks_chimera_hybrid;    // 3 -> ExtendedCertificateVerify
                 }
                 else
                 {
-                    selected = peerPrioritized(peerAdvertised, CertificateKeySelectionType.cks_chimera_alternative,
+                    selected = peerPrioritized(usable, CertificateKeySelectionType.cks_chimera_alternative,
                         CertificateKeySelectionType.cks_chimera_native);
                     if (selected < 0)
                     {
@@ -3519,7 +3531,7 @@ public class TlsUtils
             else if (alg2InSigAlgs)
             {
                 selected = CertificateKeySelectionType.cks_chimera_alternative;   // 2 -> CertificateVerify(ALG_2)
-                if (!containsInt(peerAdvertised, selected))
+                if (!containsInt(usable, selected))
                 {
                     throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
                 }
@@ -3527,7 +3539,7 @@ public class TlsUtils
             else if (alg1InSigAlgs)
             {
                 selected = CertificateKeySelectionType.cks_chimera_native;        // 1 -> CertificateVerify(ALG_1)
-                if (!containsInt(peerAdvertised, selected))
+                if (!containsInt(usable, selected))
                 {
                     throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
                 }
@@ -3539,19 +3551,31 @@ public class TlsUtils
             }
         }
 
-        /*
-         * Local policy: never use a value we did not ourselves advertise/allow (sec. 6.1/8.5). Both
-         * endpoints opted into X9.146 and their lists admit no common usable value, so abort with
-         * unsupported_cks_value rather than silently completing a classic handshake neither side asked
-         * for. The draft does not say which is intended -- raised with the X9 group (see the javadoc).
-         */
+        // Every branch above selects from 'usable', so the value is in both lists; keep the invariant explicit.
         if (!containsInt(localSupported, selected))
         {
-            throw new TlsFatalAlert(AlertDescription.unsupported_cks_value,
-                "selected CKS value " + selected + " is not in the local CKS list");
+            throw new TlsFatalAlert(AlertDescription.internal_error);
         }
 
         return selected;
+    }
+
+    /**
+     * The KeySelection values present in both lists, in the order of {@code peerAdvertised} (the peer's
+     * preference order, sec. 6.1).
+     */
+    private static int[] intersectInPeerOrder(int[] peerAdvertised, int[] localSupported)
+    {
+        int[] result = new int[peerAdvertised.length];
+        int count = 0;
+        for (int i = 0; i < peerAdvertised.length; ++i)
+        {
+            if (containsInt(localSupported, peerAdvertised[i]))
+            {
+                result[count++] = peerAdvertised[i];
+            }
+        }
+        return Arrays.copyOf(result, count);
     }
 
     /**
