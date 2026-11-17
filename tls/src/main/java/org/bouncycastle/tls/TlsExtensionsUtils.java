@@ -145,7 +145,7 @@ public class TlsExtensionsUtils
     }
 
     /**
-     * Add the RFC 8773 {@code tls_cert_with_extern_psk} extension (empty extension_data), signalling the
+     * Add the RFC 9973 {@code tls_cert_with_extern_psk} extension (empty extension_data), signalling the
      * intent to combine certificate-based authentication with an external PSK (X9.146 QTLS CKS 6).
      */
     public static void addCertWithExternPSKExtension(Hashtable extensions)

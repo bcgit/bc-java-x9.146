@@ -139,7 +139,7 @@ public class ExtensionType
     public static final int connection_id = 54;
 
     /*
-     * RFC 8773 (TLS 1.3 certificate-based authentication with an external PSK). Used by X9.146 QTLS
+     * RFC 9973, which obsoletes RFC 8773 (TLS 1.3 certificates with an external PSK). Used by X9.146 QTLS
      * for the CKS = 6 "PSK with Certificate Validation" hybrid mode.
      */
     public static final int tls_cert_with_extern_psk = 33;

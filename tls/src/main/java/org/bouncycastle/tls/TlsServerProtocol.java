@@ -445,7 +445,7 @@ public class TlsServerProtocol
         serverEncryptedExtensions.remove(TlsExtensionsUtils.EXT_certificate_key_selection);
 
         /*
-         * X9.146 QTLS sec. 11 / RFC 8773: if the client offered tls_cert_with_extern_psk and the server
+         * X9.146 QTLS sec. 11 / RFC 9973: if the client offered tls_cert_with_extern_psk and the server
          * selected a PSK, combine certificate authentication with the external PSK (the addpsk CKS
          * family, 6/7/8/9/10/11 by certificate type). Echo the extension in EncryptedExtensions and
          * record the negotiation; send13ServerHelloCoda then takes the certificate branch despite the
@@ -1517,7 +1517,8 @@ public class TlsServerProtocol
         /*
          * X9.146 QTLS sec. 6.1/8.5: read the client's used CKS value from its Certificate message and
          * validate it against the KeySelection values the server advertised in the CertificateRequest.
-         * An unadvertised or undefined value is fatal (unsupported_cks_value); absent means Default(0).
+         * An unadvertised or undefined value is fatal (the draft's unsupported_cks_value, sent as
+         * general_error); absent means Default(0).
          * This runs BEFORE the notifyClientCertificate callback (mirroring the client side, where the
          * CKS is read before handleServerCertificate) so application-level chain validation -- e.g.
          * TlsUtils.checkPeerSigAlgs' CKS-governed chimera chain-signature checks -- sees the value the
@@ -1661,8 +1662,8 @@ public class TlsServerProtocol
      * order decides - the draft's selection follows the client's order. That matters in practice: the
      * wolfSSL 5.9.4 example client always offers {@code 3, 2, 1}, so a client-ordered selection could
      * never reach 1 or 2. Values this credential or the client's signature_algorithms cannot serve are
-     * skipped (wolfSSL does not check); no usable common value is fatal ({@code unsupported_cks_value};
-     * wolfSSL fails with {@code MATCH_SUITE_ERROR}).
+     * skipped (wolfSSL does not check); no usable common value is fatal with {@code handshake_failure},
+     * the alert wolfSSL itself sends for that case ({@code MATCH_SUITE_ERROR}).
      */
     protected int selectWolfSSLCertificateKeySelection(TlsCredentialedSigner credentials, Vector clientSigAlgs,
         boolean certWithExternPSK) throws IOException
@@ -1689,7 +1690,8 @@ public class TlsServerProtocol
                 // not usable with this credential / these signature algorithms; try the next one
             }
         }
-        throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+        throw new TlsFatalAlert(AlertDescription.handshake_failure,
+            "wolfSSL CKS dialect: no value in both CKS lists is usable with this credential");
     }
 
     protected void send13ServerHelloCoda(ServerHello serverHello, boolean afterHelloRetryRequest) throws IOException
@@ -1735,7 +1737,7 @@ public class TlsServerProtocol
         {
             /*
              * For PSK-only key exchange, there's no CertificateRequest, Certificate, CertificateVerify.
-             * (X9.146 QTLS CKS 6 / RFC 8773: when tls_cert_with_extern_psk is negotiated the server still
+             * (X9.146 QTLS CKS 6 / RFC 9973: when tls_cert_with_extern_psk is negotiated the server still
              * authenticates with a certificate despite the selected PSK -- taken by the else branch.)
              */
         }
@@ -1801,7 +1803,7 @@ public class TlsServerProtocol
                  * Certificate message (sec. 6.1). A -1 result means X9.146 is not in play (one side
                  * did not offer the extension): omit it and authenticate as standard RFC 8446 (cksCode
                  * stays 0). Peer-support violations and lists with no common usable value abort inside
-                 * the selection with unsupported_cks_value (or the Figure 2/3 alerts).
+                 * the selection with general_error (X9.146 sec. 6.5).
                  */
                 int selectedCks = isWolfSSLCertificateKeySelectionDialect() ? -1
                     : TlsUtils.selectCertificateKeySelection(serverCredentials, securityParameters.getClientSigAlgs(),

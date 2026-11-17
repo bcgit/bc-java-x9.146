@@ -62,7 +62,7 @@ class X9146RelatedPairUtil
 
     /**
      * @param corruptRelation when true, the Main certificate's RelatedCertificate digest is corrupted so
-     *        the pair does NOT validate -- for the sec. 9.5 negative rows (fatal unrelated_certificates).
+     *        the pair does NOT validate -- for the sec. 9.5 negative rows (fatal general_error).
      */
     static TlsCredentialedSigner createRelatedPairCredentials(TlsContext context, boolean corruptRelation)
         throws Exception

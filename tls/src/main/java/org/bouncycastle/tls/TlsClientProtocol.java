@@ -1561,7 +1561,7 @@ public class TlsClientProtocol
          * request a certificate from the client.
          */
 
-        // A selected PSK normally precludes certificate messages; RFC 8773 tls_cert_with_extern_psk (X9.146
+        // A selected PSK normally precludes certificate messages; RFC 9973 tls_cert_with_extern_psk (X9.146
         // CKS 6) is the exception -- the server authenticates with a certificate alongside the external PSK.
         if (selectedPSK13 && !tlsClientContext.getSecurityParametersHandshake().certWithExternPSK)
         {
@@ -1619,7 +1619,7 @@ public class TlsClientProtocol
         securityParameters.applicationProtocol = TlsExtensionsUtils.getALPNExtensionServer(serverExtensions);
         securityParameters.applicationProtocolSet = true;
 
-        // X9.146 QTLS sec. 10 / RFC 8773: if the server echoed tls_cert_with_extern_psk, certificate
+        // X9.146 QTLS sec. 10 / RFC 9973: if the server echoed tls_cert_with_extern_psk, certificate
         // authentication is combined with the external PSK (CKS 6) -- the client then expects the server's
         // Certificate/CertificateVerify despite the selected PSK (see the selectedPSK13 guards).
         if (TlsExtensionsUtils.hasCertWithExternPSKExtension(serverExtensions))
@@ -1706,7 +1706,7 @@ public class TlsClientProtocol
     protected void receive13ServerCertificate(ByteArrayInputStream buf)
         throws IOException
     {
-        // A selected PSK normally precludes a server Certificate; RFC 8773 / X9.146 CKS 6 is the exception.
+        // A selected PSK normally precludes a server Certificate; RFC 9973 / X9.146 CKS 6 is the exception.
         if (selectedPSK13 && !tlsClientContext.getSecurityParametersHandshake().certWithExternPSK)
         {
             throw new TlsFatalAlert(AlertDescription.unexpected_message);
@@ -1717,7 +1717,8 @@ public class TlsClientProtocol
         /*
          * X9.146 QTLS sec. 6.1 / 8.5: read the server's used CKS value from the Certificate message's
          * first CertificateEntry and validate it against what this client advertised. An unadvertised or
-         * undefined value is fatal (unsupported_cks_value). Absent extension means Default(0).
+         * undefined value is fatal (the draft's unsupported_cks_value, sent as general_error). Absent
+         * extension means Default(0).
          */
         SecurityParameters securityParameters = tlsClientContext.getSecurityParametersHandshake();
         if (!isWolfSSLCertificateKeySelectionDialect())
@@ -1734,7 +1735,8 @@ public class TlsClientProtocol
     /**
      * wolfSSL CKS dialect: the server answers in EncryptedExtensions with the value it selected. As
      * wolfSSL's own client does, take this client's most preferred value that the server listed; a
-     * response naming none of them is fatal. No response means a standard handshake (cks 0).
+     * response naming none of them is fatal, with handshake_failure as wolfSSL sends for its
+     * {@code MATCH_SUITE_ERROR}. No response means a standard handshake (cks 0).
      */
     protected short receiveWolfSSLCertificateKeySelection(Hashtable serverExtensions) throws IOException
     {
@@ -1756,7 +1758,8 @@ public class TlsClientProtocol
                 }
             }
         }
-        throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+        throw new TlsFatalAlert(AlertDescription.handshake_failure,
+            "wolfSSL CKS dialect: the server selected no value this client advertised");
     }
 
     protected void receive13ServerCertificateVerify(ByteArrayInputStream buf)
@@ -2176,7 +2179,7 @@ public class TlsClientProtocol
     protected void skip13ServerCertificate()
         throws IOException
     {
-        // Only PSK-only handshakes skip the server Certificate. RFC 8773 / X9.146 CKS 6 requires the
+        // Only PSK-only handshakes skip the server Certificate. RFC 9973 / X9.146 CKS 6 requires the
         // certificate despite the selected PSK, so skipping it then is a protocol violation.
         if (!selectedPSK13 || tlsClientContext.getSecurityParametersHandshake().certWithExternPSK)
         {

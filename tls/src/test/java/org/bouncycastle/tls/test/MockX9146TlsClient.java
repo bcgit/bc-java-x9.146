@@ -53,6 +53,7 @@ class MockX9146TlsClient
     // negotiation fails and the endpoint retains the certificate-only CKS value (0721 Fig 2 [09]-[11]).
     boolean badPskIdentity = false;
     boolean negotiatedCertWithExternPSK = false;
+    int peerSignatureScheme = -1;
     // X9.146 CKS 5: the server uses a Related Certificates Pair credential (self-signed test certs, so
     // skip the trust-path check and focus on the CKS-5 ExtendedCertificateVerify + relation-digest check).
     boolean useRelatedPair = false;
@@ -158,6 +159,15 @@ class MockX9146TlsClient
         org.bouncycastle.tls.crypto.TlsSecret key =
             getCrypto().createSecret(new byte[32]);
         return TlsUtils.vectorOfOne(new BasicTlsPSKExternal(identity, key, PRFAlgorithm.tls13_hkdf_sha256));
+    }
+
+    /**
+     * The SignatureScheme of the server's (single, or first ExtendedCertificateVerify) signature, as
+     * verified - says which of the server's keys signed.
+     */
+    public int getPeerSignatureScheme()
+    {
+        return peerSignatureScheme;
     }
 
     public short getNegotiatedCksCode()
@@ -470,6 +480,7 @@ class MockX9146TlsClient
         this.negotiatedCksCode = context.getSecurityParametersConnection().getCertificateKeySelectionCode();
         this.negotiatedClientCksCode = context.getSecurityParametersConnection().getClientCertificateKeySelectionCode();
         this.negotiatedCertWithExternPSK = context.getSecurityParametersConnection().isCertWithExternPSK();
+        this.peerSignatureScheme = context.getSecurityParametersConnection().getPeerSignatureScheme();
 
         ProtocolName protocolName = context.getSecurityParametersConnection().getApplicationProtocol();
         if (protocolName != null && DEBUG)

@@ -189,7 +189,7 @@ public class SecurityParameters
     }
 
     /**
-     * @return {@code true} if the RFC 8773 {@code tls_cert_with_extern_psk} extension was negotiated, i.e.
+     * @return {@code true} if the RFC 9973 {@code tls_cert_with_extern_psk} extension was negotiated, i.e.
      *         this connection combines certificate authentication with an external PSK (X9.146 QTLS CKS 6).
      */
     public boolean isCertWithExternPSK()

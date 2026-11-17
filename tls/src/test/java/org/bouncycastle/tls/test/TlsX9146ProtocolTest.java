@@ -18,6 +18,7 @@ import org.bouncycastle.tls.crypto.impl.jcajce.JcaTlsCryptoProvider;
 import org.bouncycastle.util.Arrays;
 import org.bouncycastle.util.io.Streams;
 
+import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
@@ -507,10 +508,11 @@ public class TlsX9146ProtocolTest
         assertEquals("unexpected client-auth CKS", expectedClientCks, clientLegOnClient);
     }
 
-    // X9.146 sec. 9 / Fig 2: Related Certificates Pair + external PSK negotiates
-    // cks_addpsk_with_related_main(10) -- a plain CertificateVerify signed by the MAIN certificate's key,
-    // both chains still carried in the Certificate message (sec. 9.3), relation digest validated, PSK in
-    // the key schedule.
+    // X9.146 sec. 9 / Fig 2 (Post-Edits draft): Related Certificates Pair + external PSK negotiates
+    // cks_addpsk_with_related_related(10) -- a plain CertificateVerify signed by the RELATED certificate's
+    // key (P-256, the credential's primary signer), both chains still carried in the Certificate message
+    // (sec. 9.3), relation digest validated, PSK in the key schedule. (The 2026-07-21 text numbered this
+    // value 11 and started at 10 = Main key.)
     public void testRelatedPairPsk()
         throws Exception
     {
@@ -518,33 +520,70 @@ public class TlsX9146ProtocolTest
             relatedPskCks(), relatedPskCks()).withRelatedPair().withPskHybrid());
 
         assertTrue("client did not negotiate cert+extern-PSK", result.client.isNegotiatedCertWithExternPSK());
+        assertEquals("cks_addpsk_with_related_related must be 10", 10,
+            CertificateKeySelectionType.cks_addpsk_with_related_related);
         assertEquals("unexpected Related+PSK CKS (client)",
-            CertificateKeySelectionType.cks_addpsk_with_related_main, result.client.getNegotiatedCksCode());
+            CertificateKeySelectionType.cks_addpsk_with_related_related, result.client.getNegotiatedCksCode());
         assertEquals("unexpected Related+PSK CKS (server)",
-            CertificateKeySelectionType.cks_addpsk_with_related_main, result.server.getNegotiatedCksCode());
+            CertificateKeySelectionType.cks_addpsk_with_related_related, result.server.getNegotiatedCksCode());
+        assertEquals("CKS 10 must be signed by the Related (P-256) key",
+            SignatureScheme.ecdsa_secp256r1_sha256, result.client.getPeerSignatureScheme());
     }
 
-    // X9.146 Fig 3 [35]-[44]: when the peer cannot validate the Main certificate's algorithm (P-384
-    // withheld from signature_algorithms), the server rewrites 10 -> cks_addpsk_with_related_related(11)
-    // and the RELATED certificate's key signs the CertificateVerify instead.
-    public void testRelatedPairPskRewriteToRelated()
+    // X9.146 Fig 3 [35]-[44]: when the peer cannot validate the Related certificate's algorithm (P-256
+    // withheld from signature_algorithms), the server rewrites 10 -> cks_addpsk_with_related_main(11)
+    // and the MAIN certificate's key (P-384) signs the CertificateVerify instead.
+    public void testRelatedPairPskRewriteToMain()
         throws Exception
     {
         Config cfg = config(MockX9146TlsServer.HybridExample.mldsa44p256, relatedPskCks(), relatedPskCks())
             .withRelatedPair().withPskHybrid();
-        cfg.omitCvScheme = SignatureScheme.ecdsa_secp384r1_sha384;
+        cfg.omitCvScheme = SignatureScheme.ecdsa_secp256r1_sha256;
 
         HandshakeResult result = runX9146Handshake(cfg);
 
         assertTrue("client did not negotiate cert+extern-PSK", result.client.isNegotiatedCertWithExternPSK());
-        assertEquals("expected rewrite to cks_addpsk_with_related_related (client)",
-            CertificateKeySelectionType.cks_addpsk_with_related_related, result.client.getNegotiatedCksCode());
-        assertEquals("expected rewrite to cks_addpsk_with_related_related (server)",
-            CertificateKeySelectionType.cks_addpsk_with_related_related, result.server.getNegotiatedCksCode());
+        assertEquals("cks_addpsk_with_related_main must be 11", 11,
+            CertificateKeySelectionType.cks_addpsk_with_related_main);
+        assertEquals("expected rewrite to cks_addpsk_with_related_main (client)",
+            CertificateKeySelectionType.cks_addpsk_with_related_main, result.client.getNegotiatedCksCode());
+        assertEquals("expected rewrite to cks_addpsk_with_related_main (server)",
+            CertificateKeySelectionType.cks_addpsk_with_related_main, result.server.getNegotiatedCksCode());
+        assertEquals("CKS 11 must be signed by the Main (P-384) key",
+            SignatureScheme.ecdsa_secp384r1_sha384, result.client.getPeerSignatureScheme());
+    }
+
+    // A Related pair + PSK where the client advertises only 10: withholding the Related algorithm forces the
+    // rewrite to 11, which the client did not advertise -- fatal (Fig 3 [41]-[42] unsupported_cks_value,
+    // sent as general_error per sec. 6.5).
+    public void testRelatedPairPskRewriteNotAdvertised()
+        throws Exception
+    {
+        CertificateKeySelection clientCks = new CertificateKeySelection(new Vector<KeySelection>()
+        {{
+            add(KeySelection.Default);
+            add(KeySelection.AddPSK_with_Related_Related);
+        }});
+        Config cfg = config(MockX9146TlsServer.HybridExample.mldsa44p256, relatedPskCks(), clientCks)
+            .withRelatedPair().withPskHybrid();
+        cfg.omitCvScheme = SignatureScheme.ecdsa_secp256r1_sha256;
+
+        short alert = runX9146ExpectClientFatal(cfg);
+
+        assertEquals("expected general_error", AlertDescription.general_error, alert);
+    }
+
+    // X9.146 sec. 6.5 (Post-Edits draft): QTLS defines no alerts of its own and uses RFC 9846
+    // general_error(117) for all its error conditions.
+    public void testGeneralErrorAlert()
+    {
+        assertEquals(117, AlertDescription.general_error);
+        assertEquals("general_error(117)", AlertDescription.getText(AlertDescription.general_error));
     }
 
     // X9.146 sec. 9.5 negative row: a Related pair whose RelatedCertificate digest does not match the
-    // presented Related certificate is rejected by the relying party with fatal unrelated_certificates.
+    // presented Related certificate is rejected by the relying party with fatal general_error (earlier
+    // drafts' unrelated_certificates; X9.146 sec. 6.5 now uses RFC 9846 general_error).
     public void testRelatedPairUnrelated()
         throws Exception
     {
@@ -557,7 +596,7 @@ public class TlsX9146ProtocolTest
         short alert = runX9146ExpectClientFatal(config(MockX9146TlsServer.HybridExample.mldsa44p256,
             cks, cks).withRelatedPair().withCorruptRelation());
 
-        assertEquals("expected unrelated_certificates", AlertDescription.unrelated_certificates, alert);
+        assertEquals("expected general_error", AlertDescription.general_error, alert);
     }
 
     // X9.146 Fig 3 [62]-[69] (draft 2026-07-21): when the peer supports both chimera algorithms but did
@@ -604,7 +643,7 @@ public class TlsX9146ProtocolTest
     }
 
     // X9.146 Fig 3 [71]: both chimera algorithms usable but the peer advertised neither 3 nor a
-    // single-algorithm fallback value -- fatal unsupported_cks_value.
+    // single-algorithm fallback value -- fatal unsupported_cks_value (sent as general_error).
     public void testChimeraNoUsableCksValue()
         throws Exception
     {
@@ -616,7 +655,7 @@ public class TlsX9146ProtocolTest
         short alert = runX9146ExpectClientFatal(config(MockX9146TlsServer.HybridExample.mldsa44p256,
             fullChimeraCks(), clientCks).withFixedDualAlgs());
 
-        assertEquals("expected unsupported_cks_value", AlertDescription.unsupported_cks_value, alert);
+        assertEquals("expected general_error", AlertDescription.general_error, alert);
     }
 
     // Disjoint lists, local-policy side: the client allows only native(1); with both chimera algorithms
@@ -638,11 +677,11 @@ public class TlsX9146ProtocolTest
         short alert = runX9146ExpectClientFatal(config(MockX9146TlsServer.HybridExample.mldsa44p256,
             serverCks, clientCks).withFixedDualAlgs());
 
-        assertEquals("expected unsupported_cks_value", AlertDescription.unsupported_cks_value, alert);
+        assertEquals("expected general_error", AlertDescription.general_error, alert);
     }
 
     // X9.146 Fig 2 [37]-[39]: a setup value outside {3, 7, 10} (here cks_default(0), Standard credential)
-    // MUST be advertised by the peer -- a client list without 0 is a fatal unsupported_cks_value at setup.
+    // MUST be advertised by the peer -- a client list without 0 is a fatal unsupported_cks_value (general_error) at setup.
     public void testStandardSetupGate()
         throws Exception
     {
@@ -656,7 +695,7 @@ public class TlsX9146ProtocolTest
         short alert = runX9146ExpectClientFatal(config(MockX9146TlsServer.HybridExample.mldsa44p256,
             fullChimeraCks(), clientCks).withStandardOnly());
 
-        assertEquals("expected unsupported_cks_value", AlertDescription.unsupported_cks_value, alert);
+        assertEquals("expected general_error", AlertDescription.general_error, alert);
     }
 
     // Backward compatibility (sec. 5 Introduction): a client that sends no CKS extension gets a classic
@@ -909,8 +948,8 @@ public class TlsX9146ProtocolTest
         {{
             add(KeySelection.Default);
             add(KeySelection.Related_Certs_Hybrid);
-            add(KeySelection.AddPSK_with_Related_Main);
             add(KeySelection.AddPSK_with_Related_Related);
+            add(KeySelection.AddPSK_with_Related_Main);
         }});
     }
 
@@ -1097,6 +1136,18 @@ public class TlsX9146ProtocolTest
         catch (TlsFatalAlert e)
         {
             alertDescription = e.getAlertDescription();
+        }
+        catch (IOException e)
+        {
+            // The server aborted and closed its end of the pipe while the client was still writing
+            // (e.g. its ChangeCipherSpec), so the client sees "Pipe closed" before it reads the alert.
+            // The alert is then the one the server raised.
+            serverThread.join();
+            if (!(serverThread.failure instanceof TlsFatalAlert))
+            {
+                throw e;
+            }
+            alertDescription = ((TlsFatalAlert)serverThread.failure).getAlertDescription();
         }
         finally
         {

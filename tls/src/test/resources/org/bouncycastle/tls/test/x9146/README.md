@@ -1,8 +1,8 @@
 # X9.146 QTLS test certificate fixtures
 
-Certificate/key fixtures for the ANSI X9.146 QTLS (draft 2026-07-21) Certificate Key Selection
+Certificate/key fixtures for the ANSI X9.146 QTLS (QTLS-20260721 Post-Edits draft) Certificate Key Selection
 (CKS) tests in `tls/src/test/java/org/bouncycastle/tls/test/` (`TlsX9146ProtocolTest`,
-`MockX9146TlsServer`/`Client`, `TlsX9146InteroptTest`).
+`MockX9146TlsServer`/`Client`, `TlsX9146WolfSSLDialectTest`).
 
 **Two synchronized copies exist** — the tests actually load these files through
 `TestResourceFinder` from `bc-test-data/tls/credentials/x9146` (the sibling `bc-test-data`
@@ -50,7 +50,7 @@ Standard certificate for the CKS 0/6 rows.
 
 `ca-P256-classic-{cert,key}.pem`, `server-P256-classic-{cert,key}.pem`
 
-### Related Certificates Pair (CKS 5, PSK hybrids 10/11)
+### Related Certificates Pair (CKS 5, PSK hybrids 10 = Related key / 11 = Main key)
 
 Two self-signed end-entity certificates per RFC 9763: the Main (P-384) carries the
 `RelatedCertificate` extension binding the Related (P-256) by SHA-256 digest. The protocol tests

@@ -2551,13 +2551,10 @@ public class TlsUtils
         {
             /*
              * Single signature by the credential's primary signer. Composite(4)/addpsk(9) sign with
-             * the one composite key; the addpsk values (6/7/9/11) are plain certificate signatures
-             * whose PSK-hybrid binding lives in the key schedule, not this message.
-             *
-             * NOTE the related-pair inversion: the related-pair credential's PRIMARY signer is the
-             * Related (first-chain) certificate key and its ALT signer the Main key, so
-             * addpsk_with_related_related(11) (Table 3: Related SPKI) signs with the PRIMARY signer
-             * here, while addpsk_with_related_main(10) (Main SPKI) is in the ALT group below.
+             * the one composite key; the addpsk values (6/7/9/10) are plain certificate signatures
+             * whose PSK-hybrid binding lives in the key schedule, not this message. For a related
+             * pair the primary signer is the Related (first-chain) certificate key, which
+             * addpsk_with_related_related(10) uses (Table 3: Related SPKI).
              */
             byte[] nativeSignature = generate13CertificateVerify(context.getCrypto(), credentialedSigner,
                 contextString, handshakeHash, signatureAndHashAlgorithm, false);
@@ -2569,7 +2566,8 @@ public class TlsUtils
         {
             /*
              * Single signature by the credential's alternate signer: the Chimera alternate key (2/8)
-             * or -- see the inversion note above -- the related-pair Main certificate key (10).
+             * or the related-pair Main certificate key (addpsk_with_related_main(11), Table 3: Main
+             * SPKI).
              */
             SignatureAndHashAlgorithm altSignatureAndHashAlgorithm =
                 credentialedSigner.getAltSignatureAndHashAlgorithm();
@@ -2862,17 +2860,18 @@ public class TlsUtils
         boolean verified = false;
 
         /*
-         * sec. 9.5: a Certificate with related-pair structure admits only CKS 5, 10 or 11 (the 0721
-         * text's "(5, 9, or 10)" is a typo, flagged to the editors); any other explicitly-signalled
-         * value is fatal unsupported_cks_value. cks_default(0) is exempt: it is also the no-extension
-         * value, and a Main/Related certificate used alone in a classic handshake must stay valid.
+         * sec. 9.5: a Certificate with related-pair structure admits only CKS 5, 10 or 11; any other
+         * explicitly-signalled value is fatal (unsupported_cks_value in the draft's text, sent as
+         * general_error per sec. 6.5). cks_default(0) is exempt: it is also the no-extension value,
+         * and a Main/Related certificate used alone in a classic handshake must stay valid.
          */
         if (cksCode != CertificateKeySelectionType.cks_default
             && cksCode != CertificateKeySelectionType.cks_addpsk_with_related_main
             && cksCode != CertificateKeySelectionType.cks_addpsk_with_related_related
             && certificateContainsRelatedPair(peerCertificate))
         {
-            throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+            throw new TlsFatalAlert(AlertDescription.general_error,
+                "CKS " + cksCode + " is not valid for a Related Certificates Pair");
         }
 
         try
@@ -2916,7 +2915,7 @@ public class TlsUtils
                  * sec. 9.5: both chains are present regardless of which key signed (sec. 9.3). Validate
                  * the RFC 9763 relation (Main = the entry carrying the RelatedCertificate extension,
                  * whose digest must match the Related certificate at entry 0), then verify the single
-                 * signature with the Main (10) or Related (11) certificate's key.
+                 * signature with the Related (10) or Main (11) certificate's key.
                  */
                 TlsCertificate relatedCertificate = peerCertificate.getCertificateAt(0);
                 TlsCertificate mainCertificate = findRelatedMainCertificate(peerCertificate);
@@ -3007,7 +3006,7 @@ public class TlsUtils
          * cks_related_certs_hybrid(5) (sec. 9.5): the two signatures come from two distinct
          * end-entity certificates. cert[0] is the Related certificate (primary/first chain); the Main
          * certificate (second chain) is the entry carrying the RFC 9763 RelatedCertificate extension,
-         * whose digest MUST match the Related certificate (else unrelated_certificates). The primary
+         * whose digest MUST match the Related certificate (else general_error). The primary
          * signature is verified with the Related certificate's key, the alternate with the Main
          * certificate's key.
          */
@@ -3021,7 +3020,8 @@ public class TlsUtils
         if (cksCode == CertificateKeySelectionType.cks_chimera_hybrid
             && certificateContainsRelatedPair(peerCertificate))
         {
-            throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+            throw new TlsFatalAlert(AlertDescription.general_error,
+                "CKS " + cksCode + " is not valid for a Related Certificates Pair");
         }
 
         boolean verified = false;
@@ -3104,14 +3104,16 @@ public class TlsUtils
                 if (null != mainCertificate)
                 {
                     // More than one Main certificate: malformed Related Certificates Pair.
-                    throw new TlsFatalAlert(AlertDescription.unrelated_certificates);
+                    throw new TlsFatalAlert(AlertDescription.general_error,
+                        "Related Certificates Pair has more than one RelatedCertificate extension");
                 }
                 mainCertificate = candidate;
             }
         }
         if (null == mainCertificate)
         {
-            throw new TlsFatalAlert(AlertDescription.unrelated_certificates);
+            throw new TlsFatalAlert(AlertDescription.general_error,
+                "Related Certificates Pair has no RelatedCertificate extension");
         }
         return mainCertificate;
     }
@@ -3119,7 +3121,7 @@ public class TlsUtils
     /**
      * X9.146 QTLS sec. 9 / RFC 9763 sec. 3: verify that the Main certificate's {@code RelatedCertificate}
      * extension digest matches the DER encoding of the Related certificate. Mismatch -&gt; fatal
-     * {@code unrelated_certificates}.
+     * {@code general_error} (X9.146 sec. 6.5; earlier drafts named it {@code unrelated_certificates}).
      */
     private static void checkRelatedCertificate(TlsCrypto crypto, TlsCertificate mainCertificate,
         TlsCertificate relatedCertificate) throws IOException
@@ -3127,7 +3129,8 @@ public class TlsUtils
         byte[] extensionData = mainCertificate.getExtension(Extension.relatedCertificate);
         if (null == extensionData)
         {
-            throw new TlsFatalAlert(AlertDescription.unrelated_certificates);
+            throw new TlsFatalAlert(AlertDescription.general_error,
+                "Main certificate has no RelatedCertificate extension");
         }
 
         RelatedCertificate relatedCertExt = RelatedCertificate.getInstance(readASN1Object(extensionData));
@@ -3141,7 +3144,8 @@ public class TlsUtils
 
         if (!Arrays.constantTimeAreEqual(computed, relatedCertExt.getHashValue().getOctets()))
         {
-            throw new TlsFatalAlert(AlertDescription.unrelated_certificates);
+            throw new TlsFatalAlert(AlertDescription.general_error,
+                "RelatedCertificate hash does not match the Related certificate");
         }
     }
 
@@ -3163,7 +3167,7 @@ public class TlsUtils
         {
             return CryptoHashAlgorithm.sha224;
         }
-        throw new TlsFatalAlert(AlertDescription.unrelated_certificates,
+        throw new TlsFatalAlert(AlertDescription.general_error,
             "unsupported RelatedCertificate hash algorithm: " + hashOID);
     }
 
@@ -3311,26 +3315,32 @@ public class TlsUtils
     }
 
     /**
-     * X9.146 QTLS sec. 6.2 unified CKS selection (draft 2026-07-21 Figure 2 setup + Figure 3 selection).
+     * X9.146 QTLS sec. 6.2 unified CKS selection (QTLS-20260721 Post-Edits draft, Figure 2 setup + Figure 3
+     * selection).
      * <p>
      * Runs at authentication time, where both the authenticating credential and the peer's
      * {@code signature_algorithms} are known. Figure 2 derives the initial CKS from the credential's
      * certificate type -- Standard 0, Composite 4, Chimera 3, Related pair 5, or the per-type PSK-hybrid
      * variant 6/9/7/10 when {@code usePskHybrid} -- and requires any value outside {3, 7, 10} to be
-     * advertised by the peer (fatal {@code unsupported_cks_value} otherwise). Figure 3 then settles the
-     * final value: PSK hybrids prefer ALG_1 and rewrite 7-&gt;8 / 10-&gt;11 to fall back to ALG_2 (never to a
-     * certificate-only mode); Related pair requires both algorithms; a Chimera credential yields 3 when
-     * the peer advertised it, else downgrades to whichever of {2, 1} appears <em>first in the peer's
-     * advertised list</em> (the list order is the peer's preference, sec. 6.1). Values the peer did not
-     * advertise are fatal ({@code unsupported_cks_value}); an algorithm the peer cannot validate at all is
-     * the draft's {@code unsupported_algorithm} alert, which has no code point (sec. 6.5 defines only
-     * {@code unsupported_cks_value}) and is PROVISIONALLY mapped to {@code handshake_failure}.
+     * advertised by the peer (fatal otherwise). Figure 3 then settles the final value: PSK hybrids prefer
+     * ALG_1 and rewrite 7-&gt;8 / 10-&gt;11 to fall back to ALG_2 (never to a certificate-only mode);
+     * Related pair requires both algorithms; a Chimera credential yields 3 when the peer advertised it,
+     * else downgrades to whichever of {2, 1} appears <em>first in the peer's advertised list</em> (the
+     * list order is the peer's preference, sec. 6.1). ALG_1 is the credential's primary signer: the
+     * chimera native key, or for a related pair the Related certificate's key (enum and Table 3:
+     * addpsk_with_related_related(10) uses the Related key; the sec. 9.4 pseudo-code's
+     * {@code ALG_1 <- main_cert_algorithm} contradicts that and has been raised with X9).
+     * <p>
+     * The figures name two failures, {@code unsupported_cks_value} (a value the peer did not advertise)
+     * and {@code unsupported_algorithm} (an algorithm the peer cannot validate). Sec. 6.5 of the
+     * Post-Edits draft defines no alert code points and uses RFC 9846 {@code general_error} for both;
+     * each is raised as {@code general_error} with a message naming the cause.
      * <p>
      * {@code -1} (omit the extension, standard RFC 8446 processing) is returned only when X9.146 is not in
      * play -- no credential, or either endpoint did not offer the extension. When both endpoints offered
      * it but local policy ({@code localSupported}) excludes the value the peer's list and the credential
-     * lead to (e.g. client list {1}, server list {2}), the handshake aborts with
-     * {@code unsupported_cks_value}: the sender must never use a value it did not itself advertise
+     * lead to (e.g. client list {1}, server list {2}), the handshake aborts ({@code general_error}): the
+     * sender must never use a value it did not itself advertise
      * (sec. 6.1/8.5; whether rewritten values are exempt is an open editor question, ED-9), and falling
      * back to a classic handshake neither side asked for would hide the mismatch. The draft is silent on
      * fail-vs-fallback here; this is BC's choice, pending the X9 group.
@@ -3340,7 +3350,7 @@ public class TlsUtils
      * @param localSupported the selector's own supported KeySelection values (also the X9.146 opt-in flag).
      * @param peerAdvertised the KeySelection values the peer advertised, in the peer's preference order.
      * @param usePskHybrid   Figure 2's {@code enable_psk_hybrid AND tls_with_pre_shared_key}: an external
-     *                       PSK was negotiated alongside certificate authentication (RFC 8773).
+     *                       PSK was negotiated alongside certificate authentication (RFC 9973).
      * @return the selected KeySelection value, or {@code -1} to omit the extension (standard processing)
      *         when either side did not offer it.
      */
@@ -3378,9 +3388,10 @@ public class TlsUtils
             /*
              * Related Certificates Pair (sec. 9): ALG_1 is the Related (first chain) certificate key,
              * ALG_2 the Main (second chain) certificate key -- see X9146RelatedPairUtil and the sec. 9.5
-             * ECV order (Related verifies the first signature).
+             * ECV order (Related verifies the first signature). With a PSK the setup value is
+             * addpsk_with_related_related(10), which signs with ALG_1 like 7 does for a chimera.
              */
-            cks = usePskHybrid ? CertificateKeySelectionType.cks_addpsk_with_related_main
+            cks = usePskHybrid ? CertificateKeySelectionType.cks_addpsk_with_related_related
                 : CertificateKeySelectionType.cks_related_certs_hybrid;
         }
         else if (SignatureScheme.isComposite(SignatureScheme.from(alg1)))
@@ -3409,15 +3420,16 @@ public class TlsUtils
 
         /*
          * Figure 2 [37]-[39]: a setup value outside {3, 7, 10} (i.e. 0, 4, 5, 6, 9) MUST be advertised
-         * by the peer, else fatal unsupported_cks_value. {3, 7, 10} can still be rewritten during the
-         * selection phase, so their peer support is checked there instead.
+         * by the peer, else fatal (unsupported_cks_value; general_error on the wire). {3, 7, 10} can
+         * still be rewritten during the selection phase, so their peer support is checked there instead.
          */
         if (cks != CertificateKeySelectionType.cks_chimera_hybrid
             && cks != CertificateKeySelectionType.cks_addpsk_with_chimera_native
-            && cks != CertificateKeySelectionType.cks_addpsk_with_related_main
+            && cks != CertificateKeySelectionType.cks_addpsk_with_related_related
             && !containsInt(peerAdvertised, cks))
         {
-            throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+            throw new TlsFatalAlert(AlertDescription.general_error,
+                "CKS " + cks + " required by this credential was not advertised by the peer");
         }
 
         /*
@@ -3429,66 +3441,64 @@ public class TlsUtils
             /*
              * Fig 3 [02]-[12]: single-algorithm path (Standard 0, Composite 4, or their PSK hybrids
              * 6/9 -- the PSK binding lives in the key schedule, not this message). ALG_1 must be
-             * acceptable to the peer; [12]'s unsupported_algorithm has no code point (PROVISIONAL
-             * mapping, see the javadoc).
+             * acceptable to the peer ([12] unsupported_algorithm, sent as general_error).
              */
             if (!alg1InSigAlgs)
             {
-                throw new TlsFatalAlert(AlertDescription.handshake_failure);
+                throw new TlsFatalAlert(AlertDescription.general_error,
+                    "certificate signature algorithm " + alg1 + " is not in the peer's signature_algorithms");
             }
             selected = cks;
         }
         else if (cks == CertificateKeySelectionType.cks_addpsk_with_chimera_native
-            || cks == CertificateKeySelectionType.cks_addpsk_with_related_main)
+            || cks == CertificateKeySelectionType.cks_addpsk_with_related_related)
         {
             /*
              * Fig 3 [14]-[46]: PSK hybrid with a dual-algorithm certificate. Prefer the per-type value
-             * (7/10); when its signing algorithm is unusable or the value unadvertised, rewrite to the
-             * other-key variant (7->8, 10->11), which must itself be advertised. A negotiated PSK
-             * hybrid is never downgraded to a certificate-only mode.
+             * (7/10), signed with ALG_1; when ALG_1 is unusable or the value unadvertised, rewrite to
+             * the other-key variant (7->8, 10->11), signed with ALG_2, which must itself be advertised.
+             * A negotiated PSK hybrid is never downgraded to a certificate-only mode.
              *
-             * Which credential algorithm signs under each value follows Table 3, and inverts between
-             * the two families: 7 signs with the chimera NATIVE key (credential ALG_1; 8 = alternate =
-             * ALG_2), while 10 signs with the related-pair MAIN key -- the credential's ALT signer,
-             * since the credential shape is ALG_1 = Related (first chain), ALG_2 = Main (11 = Related =
-             * ALG_1).
+             * Both families map the same way onto the credential (Table 3): 7 = chimera native key and
+             * 10 = Related certificate key are the primary signer (ALG_1); 8 = chimera alternative key
+             * and 11 = Main certificate key are the alternate signer (ALG_2).
              */
             boolean chimera = (cks == CertificateKeySelectionType.cks_addpsk_with_chimera_native);
-            boolean preferredAlgOk = chimera ? alg1InSigAlgs : alg2InSigAlgs;
-            boolean rewriteAlgOk = chimera ? alg2InSigAlgs : alg1InSigAlgs;
 
-            if (preferredAlgOk && containsInt(peerAdvertised, cks))
+            if (alg1InSigAlgs && containsInt(peerAdvertised, cks))
             {
                 selected = cks;
             }
-            else if (rewriteAlgOk)
+            else if (alg2InSigAlgs)
             {
                 selected = chimera
                     ? CertificateKeySelectionType.cks_addpsk_with_chimera_alternative
-                    : CertificateKeySelectionType.cks_addpsk_with_related_related;
+                    : CertificateKeySelectionType.cks_addpsk_with_related_main;
                 if (!containsInt(peerAdvertised, selected))
                 {
-                    // [29]-[30] / [41]-[42].
-                    throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+                    // [29]-[30] / [41]-[42] unsupported_cks_value.
+                    throw new TlsFatalAlert(AlertDescription.general_error,
+                        "PSK-hybrid CKS " + selected + " was not advertised by the peer");
                 }
             }
             else
             {
-                // [33]-[34] / [45]-[46] unsupported_algorithm (PROVISIONAL mapping).
-                throw new TlsFatalAlert(AlertDescription.handshake_failure);
+                // [33]-[34] / [45]-[46] unsupported_algorithm.
+                throw new TlsFatalAlert(AlertDescription.general_error,
+                    "neither certificate signature algorithm is in the peer's signature_algorithms");
             }
         }
         else if (cks == CertificateKeySelectionType.cks_related_certs_hybrid)
         {
             /*
              * Fig 3 [48]-[55]: Related pair without PSK is STRICT -- both certificate algorithms are
-             * mandatory, there is no single-key downgrade. [50]/[53] raise unsupported_algorithm (the
-             * 0721 change from 0707's inappropriate_fallback; PROVISIONAL mapping). Peer support for 5
-             * was already enforced by the Figure 2 gate.
+             * mandatory, there is no single-key downgrade. [50]/[53] raise unsupported_algorithm (sent
+             * as general_error). Peer support for 5 was already enforced by the Figure 2 gate.
              */
             if (!alg1InSigAlgs || !alg2InSigAlgs)
             {
-                throw new TlsFatalAlert(AlertDescription.handshake_failure);
+                throw new TlsFatalAlert(AlertDescription.general_error,
+                    "Related Certificates Pair needs both certificate algorithms in the peer's signature_algorithms");
             }
             selected = cks;    // 5 -> ExtendedCertificateVerify
         }
@@ -3512,7 +3522,8 @@ public class TlsUtils
                     if (selected < 0)
                     {
                         // [71]: neither single-algorithm downgrade advertised.
-                        throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+                        throw new TlsFatalAlert(AlertDescription.general_error,
+                            "peer advertised none of CKS 3, 2, 1 for this chimera certificate");
                     }
                 }
             }
@@ -3521,7 +3532,8 @@ public class TlsUtils
                 selected = CertificateKeySelectionType.cks_chimera_alternative;   // 2 -> CertificateVerify(ALG_2)
                 if (!containsInt(peerAdvertised, selected))
                 {
-                    throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+                    throw new TlsFatalAlert(AlertDescription.general_error,
+                        "only the alternative key is usable but the peer did not advertise CKS 2");
                 }
             }
             else if (alg1InSigAlgs)
@@ -3529,25 +3541,27 @@ public class TlsUtils
                 selected = CertificateKeySelectionType.cks_chimera_native;        // 1 -> CertificateVerify(ALG_1)
                 if (!containsInt(peerAdvertised, selected))
                 {
-                    throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+                    throw new TlsFatalAlert(AlertDescription.general_error,
+                        "only the native key is usable but the peer did not advertise CKS 1");
                 }
             }
             else
             {
-                // [86] unsupported_algorithm (PROVISIONAL mapping).
-                throw new TlsFatalAlert(AlertDescription.handshake_failure);
+                // [86] unsupported_algorithm.
+                throw new TlsFatalAlert(AlertDescription.general_error,
+                    "neither chimera signature algorithm is in the peer's signature_algorithms");
             }
         }
 
         /*
          * Local policy: never use a value we did not ourselves advertise/allow (sec. 6.1/8.5). Both
-         * endpoints opted into X9.146 and their lists admit no common usable value, so abort with
-         * unsupported_cks_value rather than silently completing a classic handshake neither side asked
+         * endpoints opted into X9.146 and their lists admit no common usable value, so abort
+         * (general_error) rather than silently completing a classic handshake neither side asked
          * for. The draft does not say which is intended -- raised with the X9 group (see the javadoc).
          */
         if (!containsInt(localSupported, selected))
         {
-            throw new TlsFatalAlert(AlertDescription.unsupported_cks_value,
+            throw new TlsFatalAlert(AlertDescription.general_error,
                 "selected CKS value " + selected + " is not in the local CKS list");
         }
 
@@ -3558,7 +3572,7 @@ public class TlsUtils
      * Figure 3 [63]/[67] {@code Peer_Prioritized(a, b)} / {@code Peer_Least_Prioritized(a, b)}, collapsed:
      * the peer's advertised list order is its preference (sec. 6.1), so the first of {@code a}, {@code b}
      * encountered in {@code peerAdvertised} is the peer-preferred choice; {@code -1} when neither appears
-     * (the caller then raises {@code unsupported_cks_value} per [71]).
+     * (the caller then raises the draft's {@code unsupported_cks_value}, {@code general_error}, per [71]).
      */
     private static int peerPrioritized(int[] peerAdvertised, int a, int b)
     {
@@ -3647,7 +3661,8 @@ public class TlsUtils
      * Read the used {@code certificate_key_selection} value from the first {@link CertificateEntry} of a
      * received Certificate message and validate it (X9.146 QTLS sec. 6.1 / 8.5): the value must be one
      * the local endpoint advertised, and a defined KeySelection code. Returns {@code 0} (Default) when no
-     * CKS extension is present. A violation is fatal with {@code unsupported_cks_value}.
+     * CKS extension is present. A violation is fatal with {@code general_error} (the draft's
+     * {@code unsupported_cks_value}; sec. 6.5).
      *
      * @param certificate    the received peer Certificate.
      * @param advertised     the KeySelection values the local endpoint advertised (its own list); may be
@@ -3675,7 +3690,8 @@ public class TlsUtils
         // Must be a value the local endpoint advertised (draft 8.5).
         if (advertised == null || !containsInt(advertised, selectedCks))
         {
-            throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+            throw new TlsFatalAlert(AlertDescription.general_error,
+                "peer used CKS " + selectedCks + ", which this endpoint did not advertise");
         }
 
         // Must be a defined KeySelection code (reject Reserved(254)/External(255)/unknown).
@@ -3695,7 +3711,8 @@ public class TlsUtils
         case CertificateKeySelectionType.cks_addpsk_with_related_related:
             break;
         default:
-            throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
+            throw new TlsFatalAlert(AlertDescription.general_error,
+                "peer used undefined CKS value " + selectedCks);
         }
 
         return (short)selectedCks;
@@ -7331,7 +7348,7 @@ public class TlsUtils
         case ExtensionType.server_certificate_type:
         case ExtensionType.tls_cert_with_extern_psk:
         {
-            // RFC 8773: offered in ClientHello, echoed in EncryptedExtensions.
+            // RFC 9973: offered in ClientHello, echoed in EncryptedExtensions.
             switch (handshakeType)
             {
             case HandshakeType.client_hello:

@@ -13,7 +13,7 @@ package org.bouncycastle.tls;
 public class CertificateKeySelectionDialect
 {
     /**
-     * The X9.146 draft (2026-07-21) as Bouncy Castle implements it, and the default:
+     * The X9.146 draft (QTLS-20260721 Post-Edits) as Bouncy Castle implements it, and the default:
      * <ul>
      * <li>the extension body is {@code KeySelection signature_identifier<2..2^16-1>} - a two-octet
      * length followed by one octet per value (sec. 6.1);</li>

@@ -251,34 +251,19 @@ public class AlertDescription
     public static final short certificate_required = 116;
 
     /*
-     * ANSI X9.146 QTLS (draft 2026-07-21) sec. 6.5.
-     *
-     * PROVISIONAL: the draft lists these as "(XXXX)" pending IANA assignment; the values below are
-     * placeholders in the currently-unassigned high range and MUST be revisited once the "TLS Alerts"
-     * registry assigns real code points. The draft's selection algorithm (Figure 3) also names an
-     * "unsupported_algorithm" alert that has no code point in the draft or the IANA registry; rather
-     * than mint a constant for it, {@link TlsUtils}'s CKS selection PROVISIONALLY raises
-     * {@link #handshake_failure} where Figure 3 says unsupported_algorithm (flagged to the X9F5
-     * editors).
+     * RFC 9846
      */
 
     /**
-     * ANSI X9.146: sent when a received Certificate Key Selection (CKS) value was not advertised by
-     * the peer, or is inconsistent with the structure of the peer certificate. Always fatal.
-     * PROVISIONAL code point (see note above).
-     */
-    public static final short unsupported_cks_value = 224;
-
-    /**
-     * ANSI X9.146: sent by a relying party when, in Related Certificates Pair mode, the
-     * RelatedCertificate extension is absent or does not validate against the paired certificate.
-     * Always fatal. PROVISIONAL code point (see note above).
+     * Sent to indicate an error condition in cases when either no more specific error is available or
+     * the sender wishes to conceal the specific error code. Implementations SHOULD use more specific
+     * errors when available.
      * <p>
-     * NOTE: the 2026-07-21 draft's restructure dropped the sentence naming this alert (sec. 9.7 in
-     * earlier drafts) while keeping the validation requirements it enforced (sec. 9.5); flagged to
-     * the X9F5 editors as likely accidental. Retained here pending their resolution.
+     * ANSI X9.146 QTLS (QTLS-20260721 Post-Edits draft) sec. 6.5 defines no alerts of its own and uses
+     * this one for its error conditions (an unadvertised or unusable Certificate Key Selection value, an
+     * algorithm the peer cannot validate, a Related Certificates Pair that fails the RFC 9763 binding).
      */
-    public static final short unrelated_certificates = 225;
+    public static final short general_error = 117;
 
     public static String getName(short alertDescription)
     {
@@ -352,10 +337,8 @@ public class AlertDescription
             return "missing_extension";
         case certificate_required:
             return "certificate_required";
-        case unsupported_cks_value:
-            return "unsupported_cks_value";
-        case unrelated_certificates:
-            return "unrelated_certificates";
+        case general_error:
+            return "general_error";
         default:
             return "UNKNOWN";
         }
