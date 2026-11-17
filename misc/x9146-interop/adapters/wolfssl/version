@@ -1,0 +1,5 @@
+#!/bin/sh
+# Optional: one line describing this implementation, for the matrix header.
+[ -x "$WOLFSSL_HOME/examples/server/server" ] || { echo "wolfSSL (WOLFSSL_HOME not set)"; exit 0; }
+v=$(cd "$WOLFSSL_HOME" && ./examples/server/server -? 2>/dev/null | sed -n 's/^server \([0-9][0-9.]*\).*/\1/p' | head -1)
+echo "wolfSSL $v, examples/server/server and examples/client/client"

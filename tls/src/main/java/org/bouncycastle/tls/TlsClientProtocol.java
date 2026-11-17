@@ -274,7 +274,16 @@ public class TlsClientProtocol
                      * and the server's signature_algorithms, and signal the used value in the client Certificate.
                      */
                     SecurityParameters securityParameters = tlsClientContext.getSecurityParametersHandshake();
-                    if (null != clientCredentials)
+                    if (null != clientCredentials && isWolfSSLCertificateKeySelectionDialect())
+                    {
+                        /*
+                         * wolfSSL CKS dialect: the value negotiated for server authentication (in
+                         * EncryptedExtensions) also governs the client's CertificateVerify, and nothing is
+                         * signalled in the client Certificate.
+                         */
+                        securityParameters.clientCksCode = securityParameters.cksCode;
+                    }
+                    else if (null != clientCredentials)
                     {
                         int[] clientCksList = TlsExtensionsUtils.getCertificateKeySelectionList(clientExtensions);
                         int selectedCks = TlsUtils.selectCertificateKeySelection(clientCredentials,
@@ -1581,7 +1590,8 @@ public class TlsClientProtocol
         assertEmpty(buf);
 
 
-        this.serverExtensions = readExtensionsData13(HandshakeType.encrypted_extensions, extBytes);
+        this.serverExtensions = readExtensionsData13(HandshakeType.encrypted_extensions, extBytes,
+            getCertificateKeySelectionDialect());
 
         {
             /*
@@ -1620,6 +1630,11 @@ public class TlsClientProtocol
         // X9.146 QTLS sec. 6.1: the server's used CKS value is signalled in the Certificate message's
         // first CertificateEntry, not in EncryptedExtensions (WI-10, decisions D1/D2). It is read and
         // validated in receive13ServerCertificate.
+        if (isWolfSSLCertificateKeySelectionDialect())
+        {
+            // ...except in the wolfSSL dialect, where EncryptedExtensions carries it.
+            securityParameters.cksCode = receiveWolfSSLCertificateKeySelection(serverExtensions);
+        }
 
         Hashtable sessionClientExtensions = clientExtensions, sessionServerExtensions = serverExtensions;
         if (securityParameters.isResumedSession())
@@ -1705,12 +1720,43 @@ public class TlsClientProtocol
          * undefined value is fatal (unsupported_cks_value). Absent extension means Default(0).
          */
         SecurityParameters securityParameters = tlsClientContext.getSecurityParametersHandshake();
-        int[] advertisedCks = TlsExtensionsUtils.getCertificateKeySelectionList(clientExtensions);
-        securityParameters.cksCode =
-            TlsUtils.receiveCertificateKeySelection(securityParameters.getPeerCertificate(), advertisedCks);
+        if (!isWolfSSLCertificateKeySelectionDialect())
+        {
+            int[] advertisedCks = TlsExtensionsUtils.getCertificateKeySelectionList(clientExtensions);
+            securityParameters.cksCode =
+                TlsUtils.receiveCertificateKeySelection(securityParameters.getPeerCertificate(), advertisedCks);
+        }
 
         // NOTE: In TLS 1.3 we don't have to wait for a possible CertificateStatus message.
         handleServerCertificate();
+    }
+
+    /**
+     * wolfSSL CKS dialect: the server answers in EncryptedExtensions with the value it selected. As
+     * wolfSSL's own client does, take this client's most preferred value that the server listed; a
+     * response naming none of them is fatal. No response means a standard handshake (cks 0).
+     */
+    protected short receiveWolfSSLCertificateKeySelection(Hashtable serverExtensions) throws IOException
+    {
+        int[] selected = TlsExtensionsUtils.getCertificateKeySelectionList(serverExtensions,
+            CertificateKeySelectionDialect.wolfssl);
+        if (null == selected)
+        {
+            return CertificateKeySelectionType.cks_default;
+        }
+
+        int[] advertised = TlsExtensionsUtils.getCertificateKeySelectionList(clientExtensions);
+        if (null != advertised)
+        {
+            for (int i = 0; i < advertised.length; ++i)
+            {
+                if (Arrays.contains(selected, advertised[i]))
+                {
+                    return (short)advertised[i];
+                }
+            }
+        }
+        throw new TlsFatalAlert(AlertDescription.unsupported_cks_value);
     }
 
     protected void receive13ServerCertificateVerify(ByteArrayInputStream buf)
@@ -1728,7 +1774,7 @@ public class TlsClientProtocol
         {
             // X9.146 QTLS sec. 6.4: dual-signature CKS values (3/5) carry an ExtendedCertificateVerify.
             ExtendedCertificateVerify extendedCertificateVerify =
-                ExtendedCertificateVerify.parse(tlsClientContext, buf);
+                ExtendedCertificateVerify.parse(tlsClientContext, buf, getCertificateKeySelectionDialect());
 
             assertEmpty(buf);
 
@@ -2075,8 +2121,25 @@ public class TlsClientProtocol
 
         int bindersSize = null == clientBinders ? 0 : clientBinders.bindersSize;
 
+        /*
+         * X9.146 CKS: clientExtensions holds the application's list in the draft (API) encoding; a
+         * non-draft dialect re-encodes it for the wire only.
+         */
+        Hashtable clientHelloExtensions = clientExtensions;
+        if (isWolfSSLCertificateKeySelectionDialect())
+        {
+            int[] cksList = TlsExtensionsUtils.getCertificateKeySelectionList(clientExtensions);
+            if (null != cksList)
+            {
+                clientHelloExtensions = new Hashtable(clientExtensions);
+                clientHelloExtensions.put(TlsExtensionsUtils.EXT_certificate_key_selection,
+                    TlsExtensionsUtils.createCertificateKeySelectionList(cksList,
+                        CertificateKeySelectionDialect.wolfssl));
+            }
+        }
+
         this.clientHello = new ClientHello(legacy_version, securityParameters.getClientRandom(), legacy_session_id,
-            null, offeredCipherSuites, clientExtensions, bindersSize);
+            null, offeredCipherSuites, clientHelloExtensions, bindersSize);
 
         sendClientHelloMessage();
     }

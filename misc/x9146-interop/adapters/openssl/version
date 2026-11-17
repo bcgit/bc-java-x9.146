@@ -1,0 +1,3 @@
+#!/bin/sh
+# Optional: one line describing this implementation, for the matrix header.
+echo "$("${OPENSSL:-openssl}" version 2>/dev/null | cut -d' ' -f1-2), s_server and s_client (no X9.146 support: classic handshakes only)"

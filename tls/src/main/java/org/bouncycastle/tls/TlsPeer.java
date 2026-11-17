@@ -48,6 +48,16 @@ public interface TlsPeer
     int getHandshakeTimeoutMillis();
 
     /**
+     * The wire form this endpoint uses for X9.146 Certificate Key Selection, one of the
+     * {@link CertificateKeySelectionDialect} constants. Consulted only when CKS is in play; both
+     * endpoints must use the same dialect.
+     *
+     * @return {@link CertificateKeySelectionDialect#draft} unless interoperating with an implementation
+     *         that speaks another form.
+     */
+    int getCertificateKeySelectionDialect();
+
+    /**
      * <p>
      * NOTE: Currently only respected by DTLS protocols.
      * </p>

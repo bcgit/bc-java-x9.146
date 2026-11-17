@@ -162,6 +162,19 @@ public class Properties
     public static final String JSSE_HOSTNAME_CHECK_CN_FALLBACK = "org.bouncycastle.jsse.hostname_check_cn_fallback";
 
     /**
+     * If set to "true", TLS endpoints that do not choose otherwise (subclasses of
+     * {@code org.bouncycastle.tls.AbstractTlsPeer}, including the BCJSSE provider's) carry ANSI X9.146
+     * Certificate Key Selection in the form wolfSSL ships rather than the X9.146 draft's: raw value
+     * octets in the {@code certificate_key_selection} extension, the server's selected value in
+     * EncryptedExtensions instead of the Certificate message, and a combined {@code 0xFExx} hybrid
+     * SignatureScheme carrying both signatures for {@code cks_chimera_hybrid(3)} instead of an
+     * ExtendedCertificateVerify. See {@code org.bouncycastle.tls.CertificateKeySelectionDialect} for the
+     * full list. An interoperability concession for wolfSSL peers (v5.9.4); default "false", the draft
+     * form, which is what Bouncy Castle writes unless told otherwise.
+     */
+    public static final String TLS_X9146_WOLFSSL_DIALECT = "org.bouncycastle.tls.x9146_wolfssl_dialect";
+
+    /**
      * Effective bits-of-entropy assumed per real bit when the BC DRBG provider seeds for
      * a 256-bit security level — used to compute the byte-oriented samples requested from
      * the underlying entropy source. Defaults to 282 bits (about 0.9 effective bits per

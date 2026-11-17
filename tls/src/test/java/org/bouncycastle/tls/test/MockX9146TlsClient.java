@@ -67,6 +67,25 @@ class MockX9146TlsClient
     // Non-null: authenticate the CLIENT leg (mutual auth) with a runtime-generated three-certificate
     // chimera chain of the given variant instead of the static single-certificate chimera credential.
     X9146ChimeraChainUtil.Variant clientChainVariant = null;
+    // X9.146 CKS wire form (CertificateKeySelectionDialect); draft unless a test selects otherwise.
+    int cksDialect = org.bouncycastle.tls.CertificateKeySelectionDialect.draft;
+    // Raw certificate_key_selection body received in EncryptedExtensions, if any.
+    byte[] receivedEncryptedExtensionsCks = null;
+
+    public void setCertificateKeySelectionDialect(int cksDialect)
+    {
+        this.cksDialect = cksDialect;
+    }
+
+    public int getCertificateKeySelectionDialect()
+    {
+        return cksDialect;
+    }
+
+    org.bouncycastle.tls.TlsClientContext getClientContext()
+    {
+        return context;
+    }
 
     public void setTrustReceivedChain(boolean trustReceivedChain)
     {
@@ -403,7 +422,9 @@ class MockX9146TlsClient
             {
                 // X9.146: when the server requests client authentication with a KeySelection list, respond
                 // with a chimera (dual-key) credential so the client-authentication CKS leg is exercised.
-                if (certificateRequest.getCertificateKeySelection() != null)
+                // (wolfSSL dialect: no list in the CertificateRequest; the server-auth value applies.)
+                if (certificateRequest.getCertificateKeySelection() != null
+                    || (cksDialect == org.bouncycastle.tls.CertificateKeySelectionDialect.wolfssl && CKS != null))
                 {
                     if (clientChainVariant != null)
                     {
@@ -505,6 +526,9 @@ class MockX9146TlsClient
         {
             throw new TlsFatalAlert(AlertDescription.internal_error);
         }
+
+        receivedEncryptedExtensionsCks =
+            TlsUtils.getExtensionData(serverExtensions, TlsExtensionsUtils.EXT_certificate_key_selection);
 
         super.processServerExtensions(serverExtensions);
     }

@@ -1,0 +1,28 @@
+#!/bin/bash
+# run-matrix.sh adapter: stock OpenSSL s_client.   client <bundle> <use-case> <host> <port> <cks-list>
+# See the server adapter: OpenSSL never sends the CKS extension, so only "-" can be expressed.
+[ $# -eq 5 ] || { echo "usage: client <bundle> <use-case> <host> <port> <cks-list>" >&2; exit 2; }
+. "$(dirname "$0")/../adapter-lib.sh"
+bundle=$1 host=$3 port=$4 cks=$5
+
+[ "$cks" = "-" ] || qtls_na openssl_has_no_cks
+
+qtls_tmpdir
+log=$QTLS_TMP/log
+# One line of application data. s_client quits at end-of-file on stdin, so the FIFO's writer stays
+# a moment longer to let the reply arrive; s_client also quits as soon as the server closes.
+mkfifo "$QTLS_TMP/in"
+(echo "hello from openssl s_client"; sleep 2) >"$QTLS_TMP/in" &
+writer=$!
+QTLS_STDIN=$QTLS_TMP/in
+qtls_run "$log" "${OPENSSL:-openssl}" s_client -connect "$host:$port" -tls1_3 -brief \
+    -CAfile "$bundle/root.cer" -verify_return_error
+rc=$?
+kill "$writer" 2>/dev/null
+cat "$log" >&2
+
+if [ $rc -eq 0 ] && grep -q '^CONNECTION ESTABLISHED' "$log"; then
+    qtls_result ok negotiated_cks=0
+fi
+alert=$(sed -n 's/.*:ssl[a-z0-9_ ]*alert \([a-z ]*\):.*alert number \([0-9]*\).*/\1(\2)/p' "$log" | head -1 | tr ' ' '_')
+qtls_result fail ${alert:+"alert=$alert side=peer"} "exit=$rc"

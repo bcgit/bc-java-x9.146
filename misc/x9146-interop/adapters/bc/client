@@ -1,0 +1,14 @@
+#!/bin/sh
+# run-matrix.sh adapter: Bouncy Castle client.   client <bundle> <use-case> <host> <port> <cks-list>
+# The use case is not used: the matrix does server authentication only, so the client needs just the
+# bundle's root.cer as its trust anchor.
+[ $# -eq 5 ] || { echo "usage: client <bundle> <use-case> <host> <port> <cks-list>" >&2; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd)
+if [ "$5" = "-" ]; then
+    cks=
+else
+    cks="--cks $5"
+fi
+# shellcheck disable=SC2086
+exec "$here/../../bc-qtls-client.sh" --trust "$1/root.cer" --host "$3" --port "$4" \
+    --dialect "${QTLS_DIALECT:-draft}" --timeout "${QTLS_TIMEOUT:-30}" $cks
