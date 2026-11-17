@@ -3,6 +3,7 @@ package org.bouncycastle.tls.examples.test;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 
+import junit.extensions.TestSetup;
 import junit.framework.Test;
 import junit.framework.TestCase;
 import junit.framework.TestSuite;
@@ -70,6 +71,22 @@ public class AllTests
     public static Test suite()
         throws Exception
     {
-        return new TestSuite(AllTests.class);
+        TestSuite suite = new TestSuite("TLS example tests");
+
+        suite.addTestSuite(AllTests.class);
+        suite.addTestSuite(X9146QtlsDemoTest.class);
+
+        // A TestSetup root, not a bare TestSuite: Gradle's "AllTest*" filter would otherwise reject every
+        // leaf test and silently run none of them (see docs/claude/conventions.md).
+        return new BCTestSetup(suite);
+    }
+
+    static class BCTestSetup
+        extends TestSetup
+    {
+        public BCTestSetup(Test test)
+        {
+            super(test);
+        }
     }
 }

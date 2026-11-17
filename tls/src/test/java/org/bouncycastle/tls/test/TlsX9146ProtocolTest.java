@@ -619,6 +619,28 @@ public class TlsX9146ProtocolTest
         assertEquals("expected unsupported_cks_value", AlertDescription.unsupported_cks_value, alert);
     }
 
+    // Disjoint lists, local-policy side: the client allows only native(1); with both chimera algorithms
+    // usable the selection lands on 1, which the SERVER's own list ({2}) excludes. BC aborts with
+    // unsupported_cks_value rather than falling back to a classic handshake neither side asked for (the
+    // draft is silent on fail-vs-fallback here; raised with the X9 group).
+    public void testDisjointListsLocalPolicyFails()
+        throws Exception
+    {
+        CertificateKeySelection serverCks = new CertificateKeySelection(new Vector<KeySelection>()
+        {{
+            add(KeySelection.Chimera_Alternative);
+        }});
+        CertificateKeySelection clientCks = new CertificateKeySelection(new Vector<KeySelection>()
+        {{
+            add(KeySelection.Chimera_Native);
+        }});
+
+        short alert = runX9146ExpectClientFatal(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            serverCks, clientCks).withFixedDualAlgs());
+
+        assertEquals("expected unsupported_cks_value", AlertDescription.unsupported_cks_value, alert);
+    }
+
     // X9.146 Fig 2 [37]-[39]: a setup value outside {3, 7, 10} (here cks_default(0), Standard credential)
     // MUST be advertised by the peer -- a client list without 0 is a fatal unsupported_cks_value at setup.
     public void testStandardSetupGate()
@@ -711,6 +733,37 @@ public class TlsX9146ProtocolTest
             CertificateKeySelectionType.cks_chimera_hybrid, result.client.getNegotiatedCksCode());
         assertEquals("unexpected chain CKS (server)",
             CertificateKeySelectionType.cks_chimera_hybrid, result.server.getNegotiatedCksCode());
+    }
+
+    // A three-certificate chimera chain whose CAs assert keyUsage = keyCertSign | cRLSign (as every real
+    // PKI's CAs do, e.g. the x9pki-sdk trust chains) and whose EE asserts digitalSignature. The per-link
+    // native and alternate chain-signature checks must verify with the issuer key in its certificate-signing
+    // role (keyCertSign), not demand digitalSignature as a CertificateVerify does.
+    public void testChimeraChainCaKeyUsage()
+        throws Exception
+    {
+        HandshakeResult result = runX9146Handshake(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            fullChimeraCks(), fullChimeraCks()).withChimeraChain(X9146ChimeraChainUtil.Variant.CA_KEY_USAGE));
+
+        assertEquals("unexpected chain CKS (client)",
+            CertificateKeySelectionType.cks_chimera_hybrid, result.client.getNegotiatedCksCode());
+        assertEquals("unexpected chain CKS (server)",
+            CertificateKeySelectionType.cks_chimera_hybrid, result.server.getNegotiatedCksCode());
+    }
+
+    // The client-authentication leg of the same: the server validates a client chain with real CA keyUsage.
+    public void testMutualAuthChimeraChainCaKeyUsage()
+        throws Exception
+    {
+        HandshakeResult result = runX9146Handshake(config(MockX9146TlsServer.HybridExample.mldsa44p256,
+            fullChimeraCks(), fullChimeraCks())
+            .withClientAuth(fullChimeraCks())
+            .withClientChain(X9146ChimeraChainUtil.Variant.CA_KEY_USAGE));
+
+        assertEquals("unexpected client-auth CKS",
+            CertificateKeySelectionType.cks_chimera_hybrid, result.client.getNegotiatedClientCksCode());
+        assertEquals("client-auth CKS mismatch across peers",
+            result.server.getNegotiatedClientCksCode(), result.client.getNegotiatedClientCksCode());
     }
 
     // A CLASSICAL intermediate inside a hybrid chain: no link carries an alternate signature, so the
@@ -1062,6 +1115,9 @@ public class TlsX9146ProtocolTest
         try
         {
             clientProtocol.connect(client);
+            // Close before failing: the server thread is now in its echo loop and the join in the
+            // finally block would otherwise wait forever, hanging the suite instead of failing it.
+            clientProtocol.close();
             fail("handshake unexpectedly completed");
             return -1;    // unreachable
         }

@@ -2958,6 +2958,10 @@ public class TlsUtils
         {
             throw new TlsFatalAlert(AlertDescription.decrypt_error);
         }
+
+        SecurityParameters securityParameters = context.getSecurityParametersHandshake();
+        securityParameters.peerSignatureScheme = certificateVerify.getAlgorithm();
+        securityParameters.peerAltSignatureScheme = -1;
     }
 
     static void verify13ExtendedCertificateVerifyServer(TlsClientContext clientContext,
@@ -3077,6 +3081,10 @@ public class TlsUtils
         {
             throw new TlsFatalAlert(AlertDescription.decrypt_error);
         }
+
+        SecurityParameters securityParameters = context.getSecurityParametersHandshake();
+        securityParameters.peerSignatureScheme = extendedCertificateVerify.getPrimaryAlgorithm();
+        securityParameters.peerAltSignatureScheme = extendedCertificateVerify.getAltAlgorithm();
     }
 
     /**
@@ -3319,10 +3327,13 @@ public class TlsUtils
      * {@code unsupported_cks_value}) and is PROVISIONALLY mapped to {@code handshake_failure}.
      * <p>
      * {@code -1} (omit the extension, standard RFC 8446 processing) is returned only when X9.146 is not in
-     * play -- no credential, or either endpoint did not offer the extension -- or when local policy
-     * ({@code localSupported}) excludes the selected value: the sender must never use a value it did not
-     * itself advertise (sec. 6.1/8.5 receiver rule; whether rewritten values are exempt is an open editor
-     * question, ED-9), and declining locally is a policy choice, not a peer-interop failure.
+     * play -- no credential, or either endpoint did not offer the extension. When both endpoints offered
+     * it but local policy ({@code localSupported}) excludes the value the peer's list and the credential
+     * lead to (e.g. client list {1}, server list {2}), the handshake aborts with
+     * {@code unsupported_cks_value}: the sender must never use a value it did not itself advertise
+     * (sec. 6.1/8.5; whether rewritten values are exempt is an open editor question, ED-9), and falling
+     * back to a classic handshake neither side asked for would hide the mismatch. The draft is silent on
+     * fail-vs-fallback here; this is BC's choice, pending the X9 group.
      *
      * @param credential     the authenticating credential; its native/alternate signers give ALG_1/ALG_2.
      * @param peerSigAlgs    the peer's {@code signature_algorithms} (SIG_ALGS in Figure 3); may be null.
@@ -3330,7 +3341,8 @@ public class TlsUtils
      * @param peerAdvertised the KeySelection values the peer advertised, in the peer's preference order.
      * @param usePskHybrid   Figure 2's {@code enable_psk_hybrid AND tls_with_pre_shared_key}: an external
      *                       PSK was negotiated alongside certificate authentication (RFC 8773).
-     * @return the selected KeySelection value, or {@code -1} to omit the extension (standard processing).
+     * @return the selected KeySelection value, or {@code -1} to omit the extension (standard processing)
+     *         when either side did not offer it.
      */
     static int selectCertificateKeySelection(TlsCredentialedSigner credential, Vector peerSigAlgs,
         int[] localSupported, int[] peerAdvertised, boolean usePskHybrid) throws IOException
@@ -3527,11 +3539,16 @@ public class TlsUtils
             }
         }
 
-        // Local policy is an opt-in per value: never use a value we did not ourselves advertise/allow.
-        // Declining locally falls back to omitting the extension, not to an alert (see the javadoc).
+        /*
+         * Local policy: never use a value we did not ourselves advertise/allow (sec. 6.1/8.5). Both
+         * endpoints opted into X9.146 and their lists admit no common usable value, so abort with
+         * unsupported_cks_value rather than silently completing a classic handshake neither side asked
+         * for. The draft does not say which is intended -- raised with the X9 group (see the javadoc).
+         */
         if (!containsInt(localSupported, selected))
         {
-            return -1;
+            throw new TlsFatalAlert(AlertDescription.unsupported_cks_value,
+                "selected CKS value " + selected + " is not in the local CKS list");
         }
 
         return selected;
@@ -7282,6 +7299,22 @@ public class TlsUtils
         }
 
         return null;
+    }
+
+    /**
+     * As {@link #isPermittedExtensionType13(int, int)}, except that under
+     * {@link CertificateKeySelectionDialect#wolfssl} {@code certificate_key_selection} is permitted in
+     * ClientHello and EncryptedExtensions (where wolfSSL carries it) instead.
+     */
+    static boolean isPermittedExtensionType13(int handshakeType, int extensionType, int cksDialect)
+    {
+        if (extensionType == ExtensionType.certificate_key_selection
+            && cksDialect == CertificateKeySelectionDialect.wolfssl)
+        {
+            return handshakeType == HandshakeType.client_hello
+                || handshakeType == HandshakeType.encrypted_extensions;
+        }
+        return isPermittedExtensionType13(handshakeType, extensionType);
     }
 
     static boolean isPermittedExtensionType13(int handshakeType, int extensionType)

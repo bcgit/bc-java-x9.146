@@ -3,6 +3,7 @@ package org.bouncycastle.tls;
 import java.io.IOException;
 
 import org.bouncycastle.tls.crypto.TlsCrypto;
+import org.bouncycastle.util.Properties;
 
 /**
  * Base class for a TLS client or server.
@@ -60,6 +61,18 @@ public abstract class AbstractTlsPeer
     public int getHandshakeTimeoutMillis()
     {
         return 0;
+    }
+
+    /**
+     * Returns {@link CertificateKeySelectionDialect#wolfssl} if the system or security property
+     * {@link Properties#TLS_X9146_WOLFSSL_DIALECT} is "true", otherwise
+     * {@link CertificateKeySelectionDialect#draft}. Override to choose per connection.
+     */
+    public int getCertificateKeySelectionDialect()
+    {
+        return Properties.isOverrideSet(Properties.TLS_X9146_WOLFSSL_DIALECT)
+            ? CertificateKeySelectionDialect.wolfssl
+            : CertificateKeySelectionDialect.draft;
     }
 
     public int getHandshakeResendTimeMillis()

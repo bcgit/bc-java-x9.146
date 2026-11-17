@@ -37,6 +37,27 @@ public interface TlsCertificate
     Tls13Verifier createAltVerifier(SubjectPublicKeyInfo altKeyInfo, int signatureScheme) throws IOException;
     Tls13Verifier createAltVerifier(int signatureScheme) throws IOException;
 
+    /**
+     * Return a verifier for a signature made over a certificate by this certificate's key, i.e. with this
+     * certificate in the issuer role of a certification path (X9.146 chimera chain checks). Unlike
+     * {@link #createVerifier(int)}, which is for a CertificateVerify and so requires the digitalSignature
+     * key usage, this requires keyCertSign when a keyUsage extension is present (RFC 5280 sec. 4.2.1.3).
+     *
+     * @param signatureScheme
+     *            {@link SignatureScheme}
+     */
+    Tls13Verifier createCertificateVerifier(int signatureScheme) throws IOException;
+
+    /**
+     * The alternate-key counterpart of {@link #createCertificateVerifier(int)}: a verifier for an
+     * altSignatureValue made by {@code altKeyInfo}, this certificate's subjectAltPublicKeyInfo key.
+     *
+     * @param signatureScheme
+     *            {@link SignatureScheme}
+     */
+    Tls13Verifier createCertificateAltVerifier(SubjectPublicKeyInfo altKeyInfo, int signatureScheme)
+        throws IOException;
+
     byte[] getEncoded() throws IOException;
 
     byte[] getExtension(ASN1ObjectIdentifier extensionOID) throws IOException;

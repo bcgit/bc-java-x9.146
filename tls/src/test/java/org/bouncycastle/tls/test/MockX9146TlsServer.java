@@ -148,6 +148,21 @@ class MockX9146TlsServer
     // client-auth CKS downgrade in tests.
     Vector clientAuthSigAlgs = null;
 
+    // X9.146 CKS wire form (CertificateKeySelectionDialect); draft unless a test selects otherwise.
+    int cksDialect = org.bouncycastle.tls.CertificateKeySelectionDialect.draft;
+    // Raw certificate_key_selection body received in the ClientHello, if any.
+    byte[] receivedClientHelloCks = null;
+
+    public void setCertificateKeySelectionDialect(int cksDialect)
+    {
+        this.cksDialect = cksDialect;
+    }
+
+    public int getCertificateKeySelectionDialect()
+    {
+        return cksDialect;
+    }
+
     public short getNegotiatedCksCode()
     {
         return negotiatedCksCode;
@@ -430,6 +445,8 @@ class MockX9146TlsServer
 //        TlsExtensionsUtils.addCertificationKeySelection(clientExtensions, SUPPORTED_CKSCODE[0]);
 
         //TODO: Do we need to check for CKS Code Extension ?? (create hasCertificateKeySelection)
+        receivedClientHelloCks =
+            TlsUtils.getExtensionData(clientExtensions, TlsExtensionsUtils.EXT_certificate_key_selection);
         super.processClientExtensions(clientExtensions);
     }
 

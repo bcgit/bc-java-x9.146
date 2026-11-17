@@ -163,17 +163,35 @@ public class BcTlsRawKeyCertificate
 
     public Tls13Verifier createAltVerifier(int signatureScheme) throws IOException
     {
+        return createAltVerifier(getAltKeyInfo(), signatureScheme);
+    }
+
+    private SubjectPublicKeyInfo getAltKeyInfo() throws IOException
+    {
         SubjectAltPublicKeyInfo altPublicKeyInfo = SubjectAltPublicKeyInfo.getInstance(getExtension(Extension.subjectAltPublicKeyInfo));
-        SubjectPublicKeyInfo altKeyInfo =  new SubjectPublicKeyInfo(
-                altPublicKeyInfo.getAlgorithm(),
-                altPublicKeyInfo.getSubjectAltPublicKey()
-        );
-        return createAltVerifier(altKeyInfo, signatureScheme);
+        return new SubjectPublicKeyInfo(altPublicKeyInfo.getAlgorithm(), altPublicKeyInfo.getSubjectAltPublicKey());
     }
 
     public Tls13Verifier createAltVerifier(SubjectPublicKeyInfo keyInfo, int signatureScheme) throws IOException
     {
-        validateKeyUsage(KeyUsage.digitalSignature);
+        return createAltVerifier(keyInfo, signatureScheme, KeyUsage.digitalSignature);
+    }
+
+    /**
+     * X9.146 chain checks: a verifier for an alternate (altSignatureValue) certificate signature made by
+     * {@code altKeyInfo}, this certificate's alternate key, with this certificate acting as the issuer.
+     * As for {@link #createCertificateVerifier(int)}, a keyUsage extension must assert keyCertSign.
+     */
+    public Tls13Verifier createCertificateAltVerifier(SubjectPublicKeyInfo altKeyInfo, int signatureScheme)
+        throws IOException
+    {
+        return createAltVerifier(altKeyInfo, signatureScheme, KeyUsage.keyCertSign);
+    }
+
+    private Tls13Verifier createAltVerifier(SubjectPublicKeyInfo keyInfo, int signatureScheme, int keyUsageBit)
+        throws IOException
+    {
+        validateKeyUsage(keyUsageBit);
 
         switch (signatureScheme)
         {
@@ -274,16 +292,16 @@ public class BcTlsRawKeyCertificate
             case SignatureScheme.mldsa44_ed25519:
             case SignatureScheme.mldsa44_rsa2048_pkcs1_sha256:
             case SignatureScheme.mldsa44_rsa2048_pss_pss_sha256:
-                return createAltVerifier(SignatureScheme.DRAFT_mldsa44);
+                return createAltVerifier(getAltKeyInfo(), SignatureScheme.DRAFT_mldsa44, keyUsageBit);
             case SignatureScheme.mldsa65_ed25519:
             case SignatureScheme.WOLFSSL_HYBRID_P384_MLDSA_LEVEL3:
             case SignatureScheme.OQS_CODEPOINT_P384_MLDSA65:
-                return createAltVerifier(SignatureScheme.DRAFT_mldsa65);
+                return createAltVerifier(getAltKeyInfo(), SignatureScheme.DRAFT_mldsa65, keyUsageBit);
             case SignatureScheme.OQS_CODEPOINT_P521_MLDSA87:
             case SignatureScheme.WOLFSSL_HYBRID_P521_MLDSA_LEVEL5:
             case SignatureScheme.mldsa87_ecdsa_secp521r1_sha51:
             case SignatureScheme.mldsa87_ed448:
-                return createAltVerifier(SignatureScheme.DRAFT_mldsa87);
+                return createAltVerifier(getAltKeyInfo(), SignatureScheme.DRAFT_mldsa87, keyUsageBit);
 
             // RFC 8998
             case SignatureScheme.sm2sig_sm3:
@@ -304,7 +322,23 @@ public class BcTlsRawKeyCertificate
 
     public Tls13Verifier createVerifier(int signatureScheme) throws IOException
     {
-        validateKeyUsage(KeyUsage.digitalSignature);
+        return createVerifier(signatureScheme, KeyUsage.digitalSignature);
+    }
+
+    /**
+     * X9.146 chain checks: a verifier for a certificate signature made by this certificate's key, i.e.
+     * with this certificate acting as the issuer. If a keyUsage extension is present it must assert
+     * keyCertSign (RFC 5280 sec. 4.2.1.3) - not digitalSignature, which is what a CertificateVerify needs
+     * and which a CA certificate normally does not assert.
+     */
+    public Tls13Verifier createCertificateVerifier(int signatureScheme) throws IOException
+    {
+        return createVerifier(signatureScheme, KeyUsage.keyCertSign);
+    }
+
+    private Tls13Verifier createVerifier(int signatureScheme, int keyUsageBit) throws IOException
+    {
+        validateKeyUsage(keyUsageBit);
 
         switch (signatureScheme)
         {
@@ -417,28 +451,28 @@ public class BcTlsRawKeyCertificate
         //Hybrid part
         case SignatureScheme.OQS_CODEPOINT_P256_MLDSA44:
         case SignatureScheme.WOLFSSL_HYBRID_P256_MLDSA_LEVEL2:
-            return createVerifier(SignatureScheme.ecdsa_secp256r1_sha256);
+            return createVerifier(SignatureScheme.ecdsa_secp256r1_sha256, keyUsageBit);
         case SignatureScheme.OQS_CODEPOINT_P384_MLDSA65:
         case SignatureScheme.WOLFSSL_HYBRID_P384_MLDSA_LEVEL3:
-            return createVerifier(SignatureScheme.ecdsa_secp384r1_sha384);
+            return createVerifier(SignatureScheme.ecdsa_secp384r1_sha384, keyUsageBit);
         case SignatureScheme.OQS_CODEPOINT_P521_MLDSA87:
         case SignatureScheme.WOLFSSL_HYBRID_P521_MLDSA_LEVEL5:
-            return createVerifier(SignatureScheme.ecdsa_secp521r1_sha512);
+            return createVerifier(SignatureScheme.ecdsa_secp521r1_sha512, keyUsageBit);
         case SignatureScheme.OQS_CODEPOINT_RSA3072_MLDSA44:
         case SignatureScheme.WOLFSSL_HYBRID_RSA3072_MLDSA_LEVEL2:
-            return createVerifier(SignatureScheme.rsa_pss_rsae_sha256);
+            return createVerifier(SignatureScheme.rsa_pss_rsae_sha256, keyUsageBit);
 
         case SignatureScheme.mldsa44_ecdsa_secp256r1_sha256:
-            return createVerifier(SignatureScheme.ecdsa_secp256r1_sha256);
+            return createVerifier(SignatureScheme.ecdsa_secp256r1_sha256, keyUsageBit);
         case SignatureScheme.mldsa65_ecdsa_secp384r1_sha384:
-            return createVerifier(SignatureScheme.ecdsa_secp384r1_sha384);
+            return createVerifier(SignatureScheme.ecdsa_secp384r1_sha384, keyUsageBit);
         case SignatureScheme.mldsa87_ecdsa_secp521r1_sha51:
-            return createVerifier(SignatureScheme.ecdsa_secp521r1_sha512);
+            return createVerifier(SignatureScheme.ecdsa_secp521r1_sha512, keyUsageBit);
         case SignatureScheme.mldsa44_ed25519:
         case SignatureScheme.mldsa65_ed25519:
-            return createVerifier(SignatureScheme.ed25519);
+            return createVerifier(SignatureScheme.ed25519, keyUsageBit);
         case SignatureScheme.mldsa87_ed448:
-            return createVerifier(SignatureScheme.ed448);
+            return createVerifier(SignatureScheme.ed448, keyUsageBit);
         case SignatureScheme.DRAFT_slhdsa_sha2_128s:
         case SignatureScheme.DRAFT_slhdsa_sha2_128f:
         case SignatureScheme.DRAFT_slhdsa_sha2_192s:

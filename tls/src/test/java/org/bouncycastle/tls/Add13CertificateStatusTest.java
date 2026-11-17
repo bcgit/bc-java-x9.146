@@ -259,6 +259,16 @@ public class Add13CertificateStatusTest
             throw new UnsupportedOperationException();
         }
 
+        public Tls13Verifier createCertificateVerifier(int signatureScheme)
+        {
+            throw new UnsupportedOperationException();
+        }
+
+        public Tls13Verifier createCertificateAltVerifier(SubjectPublicKeyInfo altKeyInfo, int signatureScheme)
+        {
+            throw new UnsupportedOperationException();
+        }
+
         public byte[] getEncoded() throws IOException
         {
             return new byte[]{ 0x30, 0x00 };

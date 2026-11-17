@@ -227,6 +227,19 @@ public abstract class TlsProtocol
 
     protected abstract TlsPeer getPeer();
 
+    /**
+     * The X9.146 CKS wire form for this connection; see {@link CertificateKeySelectionDialect}.
+     */
+    protected int getCertificateKeySelectionDialect()
+    {
+        return getPeer().getCertificateKeySelectionDialect();
+    }
+
+    protected boolean isWolfSSLCertificateKeySelectionDialect()
+    {
+        return getCertificateKeySelectionDialect() == CertificateKeySelectionDialect.wolfssl;
+    }
+
     protected int getRenegotiationPolicy()
     {
         return RenegotiationPolicy.DENY;
@@ -1856,7 +1869,7 @@ public abstract class TlsProtocol
         // X9.146 QTLS sec. 6.4: the ExtendedCertificateVerify body replaces CertificateVerify's under
         // handshake type certificate_verify(15) when the negotiated CKS value is 3 or 5.
         HandshakeMessageOutput message = new HandshakeMessageOutput(HandshakeType.certificate_verify);
-        extendedCertificateVerify.encode(message);
+        extendedCertificateVerify.encode(message, getCertificateKeySelectionDialect());
         message.send(this);
     }
 
@@ -2124,6 +2137,12 @@ public abstract class TlsProtocol
     protected static Hashtable readExtensionsData13(int handshakeType, byte[] extBytes)
         throws IOException
     {
+        return readExtensionsData13(handshakeType, extBytes, CertificateKeySelectionDialect.draft);
+    }
+
+    protected static Hashtable readExtensionsData13(int handshakeType, byte[] extBytes, int cksDialect)
+        throws IOException
+    {
         // Integer -> byte[]
         Hashtable extensions = new Hashtable();
 
@@ -2135,7 +2154,7 @@ public abstract class TlsProtocol
             {
                 int extension_type = TlsUtils.readUint16(buf);
 
-                if (!TlsUtils.isPermittedExtensionType13(handshakeType, extension_type))
+                if (!TlsUtils.isPermittedExtensionType13(handshakeType, extension_type, cksDialect))
                 {
                     throw new TlsFatalAlert(AlertDescription.illegal_parameter,
                         "Invalid extension: " + ExtensionType.getText(extension_type));
