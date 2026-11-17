@@ -95,8 +95,8 @@ An implementation is two adapter scripts with a fixed contract (`server <bundle>
 <cks-list>` and `client <bundle> <use-case> <host> <port> <cks-list>`, each printing a `RESULT` line),
 so another library is added without changing the runner. Adapters for Bouncy Castle, the wolfSSL
 example programs and stock OpenSSL (a peer without X9.146) are in `misc/x9146-interop/adapters/`. A
-run from 2026-11-11 is committed as
-[`misc/x9146-interop/matrix/2026-11-11-bc-wolfssl.md`](misc/x9146-interop/matrix/2026-11-11-bc-wolfssl.md).
+run from 2026-11-17 (after the Post-Edits alignment) is committed as
+[`misc/x9146-interop/matrix/2026-11-17-bc-wolfssl-postedits.md`](misc/x9146-interop/matrix/2026-11-17-bc-wolfssl-postedits.md).
 
 Building wolfSSL, the x9pki tools and the bundles without root is scripted in
 [`misc/x9146-interop/toolchain/`](misc/x9146-interop/toolchain/README.md). It uses the

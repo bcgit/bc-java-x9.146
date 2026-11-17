@@ -76,7 +76,7 @@ figure. So the algorithm lands on 3, which the server's configuration excludes.
 
 **What BC does.** The same as item 1: it will not use a value outside its own list, and aborts (draft
 `unsupported_cks_value`, on the wire `general_error(117)`). The matrix shows it as the `(!)` cells of the `bc -> bc [draft]` column
-(`3,2,1` against `1`, `2` and `2,1`; see `matrix/2026-11-11-bc-wolfssl.md`). The practical effect is
+(`3,2,1` against `1`, `2` and `2,1`; see `matrix/2026-11-17-bc-wolfssl-postedits.md`). The practical effect is
 that in the draft form a server's list cannot be used to steer a capable client down to 2 or 1 - only
 the client's list can. wolfSSL's form does it the other way round (first value of the server's list
 that the client offered), and there the same lists negotiate 1, 2 and 2.

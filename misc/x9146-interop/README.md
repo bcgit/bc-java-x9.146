@@ -214,8 +214,9 @@ program so it dies with the adapter); using it is optional. The three adapters s
 
 ### Sample matrix
 
-[`matrix/2026-11-11-bc-wolfssl.md`](matrix/2026-11-11-bc-wolfssl.md) (and `.csv`) is a real run on
-2026-11-11: Bouncy Castle and wolfSSL 5.9.4, `--dialect auto,wolfssl`, over two chimera bundles with
+[`matrix/2026-11-17-bc-wolfssl-postedits.md`](matrix/2026-11-17-bc-wolfssl-postedits.md) (and `.csv`) is a real run on
+2026-11-17 (it differs from the 2026-11-11 run only in the alert names, after the Post-Edits draft's
+move to `general_error`): Bouncy Castle and wolfSSL 5.9.4, `--dialect auto,wolfssl`, over two chimera bundles with
 the custom EKU OID removed (`bundles-noeku`, see `toolchain/README.md` Defect 2), the same
 ECC P-256 chain exactly as the SDK issues it, and two classic chains.
 [`matrix/2026-11-11-classic-peers.md`](matrix/2026-11-11-classic-peers.md) adds OpenSSL 3.5.9 for the
