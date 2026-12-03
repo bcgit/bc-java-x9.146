@@ -1778,14 +1778,16 @@ public class TlsClientProtocol
          * X9.146 QTLS sec. 6.1 / 8.5: read the server's used CKS value from the Certificate message's
          * first CertificateEntry and validate it against what this client advertised. An unadvertised or
          * undefined value is fatal (the draft's unsupported_cks_value, sent as general_error). Absent
-         * extension means Default(0).
+         * extension means Default(0), so it is fatal too when this client's list left out default(0); an
+         * addpsk value is fatal unless the external PSK was negotiated.
          */
         SecurityParameters securityParameters = tlsClientContext.getSecurityParametersHandshake();
         if (!isWolfSSLCertificateKeySelectionDialect())
         {
             int[] advertisedCks = TlsExtensionsUtils.getCertificateKeySelectionList(clientExtensions);
             securityParameters.cksCode =
-                TlsUtils.receiveCertificateKeySelection(securityParameters.getPeerCertificate(), advertisedCks);
+                TlsUtils.receiveCertificateKeySelection(securityParameters.getPeerCertificate(), advertisedCks,
+                    securityParameters.certWithExternPSK);
         }
 
         // NOTE: In TLS 1.3 we don't have to wait for a possible CertificateStatus message.

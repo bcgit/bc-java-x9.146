@@ -1523,7 +1523,8 @@ public class TlsServerProtocol
          * X9.146 QTLS sec. 6.1/8.5: read the client's used CKS value from its Certificate message and
          * validate it against the KeySelection values the server advertised in the CertificateRequest.
          * An unadvertised or undefined value is fatal (the draft's unsupported_cks_value, sent as
-         * general_error); absent means Default(0).
+         * general_error); absent means Default(0), and is fatal too when the server's list left out
+         * default(0). An addpsk value is fatal unless the external PSK was negotiated.
          * This runs BEFORE the notifyClientCertificate callback (mirroring the client side, where the
          * CKS is read before handleServerCertificate) so application-level chain validation -- e.g.
          * TlsUtils.checkPeerSigAlgs' CKS-governed chimera chain-signature checks -- sees the value the
@@ -1538,7 +1539,7 @@ public class TlsServerProtocol
         else
         {
             securityParameters.clientCksCode = TlsUtils.receiveCertificateKeySelection(clientCertificate,
-                certificateRequest.getCertificateKeySelection());
+                certificateRequest.getCertificateKeySelection(), securityParameters.certWithExternPSK);
         }
 
         notifyClientCertificate(clientCertificate);

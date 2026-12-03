@@ -3721,12 +3721,27 @@ public class TlsUtils
      * the local endpoint advertised, and a defined KeySelection code. Returns {@code 0} (Default) when no
      * CKS extension is present. A violation is fatal with {@code general_error} (the draft's
      * {@code unsupported_cks_value}; sec. 6.5).
+     * <p>
+     * Two checks close downgrades open to a peer that can forge only its classical signature (the
+     * hybrid signature is separable, so the label in the Certificate message is all that says how many
+     * signatures the peer owes):
+     * <ul>
+     * <li>No CKS extension means Default(0), so it too must have been advertised: an endpoint that sent a
+     * list without {@code default(0)} rejects a Certificate with no CKS label rather than accepting a
+     * single classical signature. An endpoint that sent no list keeps getting a classic handshake.</li>
+     * <li>The addpsk values (6-11) say the external PSK is in the key schedule; they are rejected unless
+     * {@code tls_cert_with_extern_psk} was actually negotiated, or a peer without the PSK could claim the
+     * PSK hybrid while authenticating with one certificate signature alone.</li>
+     * </ul>
      *
-     * @param certificate    the received peer Certificate.
-     * @param advertised     the KeySelection values the local endpoint advertised (its own list); may be
-     *                       null when the local endpoint did not offer the extension.
+     * @param certificate       the received peer Certificate.
+     * @param advertised        the KeySelection values the local endpoint advertised (its own list); may be
+     *                          null when the local endpoint did not offer the extension.
+     * @param certWithExternPSK whether certificate authentication is combined with an external PSK in
+     *                          this handshake (RFC 8773 / RFC 9973).
      */
-    static short receiveCertificateKeySelection(Certificate certificate, int[] advertised) throws IOException
+    static short receiveCertificateKeySelection(Certificate certificate, int[] advertised,
+        boolean certWithExternPSK) throws IOException
     {
         if (certificate == null || certificate.isEmpty())
         {
@@ -3734,14 +3749,14 @@ public class TlsUtils
         }
 
         Hashtable extensions = certificate.getCertificateEntryAt(0).getExtensions();
-        if (null == extensions)
-        {
-            return CertificateKeySelectionType.cks_default;
-        }
-
-        int selectedCks = TlsExtensionsUtils.getCertificateKeySelectionValue(extensions);
+        int selectedCks = (null == extensions) ? -1 : TlsExtensionsUtils.getCertificateKeySelectionValue(extensions);
         if (selectedCks < 0)
         {
+            if (advertised != null && !containsInt(advertised, CertificateKeySelectionType.cks_default))
+            {
+                throw new TlsFatalAlert(AlertDescription.general_error,
+                    "peer sent no CKS value, but this endpoint did not advertise default(0)");
+            }
             return CertificateKeySelectionType.cks_default;
         }
 
@@ -3773,7 +3788,23 @@ public class TlsUtils
                 "peer used undefined CKS value " + selectedCks);
         }
 
+        if (!certWithExternPSK && isAddPskCertificateKeySelection(selectedCks))
+        {
+            throw new TlsFatalAlert(AlertDescription.general_error,
+                "peer used CKS " + selectedCks + ", but no external PSK was negotiated");
+        }
+
         return (short)selectedCks;
+    }
+
+    /**
+     * X9.146 QTLS sec. 6.2 / 10: the addpsk KeySelection values (6-11), whose quantum resistance comes from
+     * the external PSK in the key schedule (RFC 8773 / RFC 9973) rather than from the certificate signature.
+     */
+    static boolean isAddPskCertificateKeySelection(int cksCode)
+    {
+        return cksCode >= CertificateKeySelectionType.cks_addpsk_with_default
+            && cksCode <= CertificateKeySelectionType.cks_addpsk_with_related_main;
     }
 
     public static int getCommonHSL(int[] clientHSL, int[] serverHSL)

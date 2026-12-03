@@ -59,6 +59,7 @@ public class AllTests
         suite.addTestSuite(TlsUtilsTest.class);
         suite.addTestSuite(TlsUtilsReadFullyTest.class);
         suite.addTestSuite(TlsX9146ProtocolTest.class);
+        suite.addTestSuite(TlsX9146StrippingAttackTest.class);
         suite.addTestSuite(TlsX9146CompositeVerifierTest.class);
         suite.addTestSuite(X9PkiSdkChainTest.class);
         suite.addTestSuite(TlsX9146WolfSSLDialectTest.class);
