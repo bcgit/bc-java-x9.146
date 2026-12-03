@@ -6244,6 +6244,15 @@ public class TlsUtils
             certificateStatuses = spreadCertificateStatus(serverCertificate, serverCertificateStatus);
         }
 
+        /*
+         * X9.146 alternate-certificate validation is handled by the CKS machinery: the alternate chain
+         * signatures are verified in checkSigAlgOfServerCerts and the alternate CertificateVerify signature
+         * via createAltVerifier, both without mutating the parsed certificate. The pre-2026 code here
+         * overwrote the peer certificate's native subjectPublicKeyInfo / signature / sig / sigAlgId in place
+         * with the alternate values (gated on the legacy hybrid_scheme_list extension) so a single verifier
+         * would pick up the alternate key; that destructive in-place mutation of shared core objects has
+         * been removed in favour of the CKS path.
+         */
         TlsServerCertificate tlsServerCertificate = new TlsServerCertificateImpl(serverCertificate,
             certificateStatus, certificateStatuses);
 
