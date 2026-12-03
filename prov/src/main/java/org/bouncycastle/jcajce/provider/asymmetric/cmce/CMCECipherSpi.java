@@ -28,10 +28,15 @@ import org.bouncycastle.crypto.params.CMCEParameters;
 import org.bouncycastle.jcajce.provider.asymmetric.util.WrapUtil;
 import org.bouncycastle.jcajce.provider.util.SecurityExceptions;
 import org.bouncycastle.jcajce.spec.CMCEParameterSpec;
+import org.bouncycastle.jcajce.provider.asymmetric.util.KdfUtil;
 import org.bouncycastle.jcajce.spec.KTSParameterSpec;
 import org.bouncycastle.util.Arrays;
 import org.bouncycastle.util.Exceptions;
 
+/**
+ * @deprecated Now believed unsafe to use - will be removed in a future release.
+ */
+@Deprecated
 public class CMCECipherSpi
     extends CipherSpi
 {
@@ -136,6 +141,8 @@ public class CMCECipherSpi
             }
 
             kemParameterSpec = (KTSParameterSpec)paramSpec;
+
+            KdfUtil.checkKdfSupported(kemParameterSpec);
         }
 
         if (opmode == Cipher.WRAP_MODE)

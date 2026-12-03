@@ -449,6 +449,7 @@ class RFC3280CertPathUtilities
         X509Certificate defaultCRLSignCert,
         PublicKey defaultCRLSignKey,
         PKIXExtendedParameters paramsPKIX,
+        PKIXExtendedBuilderParameters builderParams,
         List certPathCerts,
         JcaJceHelper helper)
         throws AnnotatedException
@@ -530,7 +531,16 @@ class RFC3280CertPathUtilities
                     paramsBuilder.setRevocationEnabled(true);
                 }
 
-                PKIXExtendedBuilderParameters extParams = new PKIXExtendedBuilderParameters.Builder(paramsBuilder.build()).build();
+                PKIXExtendedBuilderParameters.Builder extParamsBuilder = new PKIXExtendedBuilderParameters.Builder(paramsBuilder.build());
+
+                // the caller's limits on path building apply to the CRL signer's path as well
+                if (builderParams != null)
+                {
+                    extParamsBuilder.setMaxPathLength(builderParams.getMaxPathLength())
+                        .addExcludedCerts(builderParams.getExcludedCerts());
+                }
+
+                PKIXExtendedBuilderParameters extParams = extParamsBuilder.build();
 
                 List certs = builder.engineBuild(extParams).getCertPath().getCertificates();
                 validCerts.add(signingCert);
@@ -1307,6 +1317,7 @@ class RFC3280CertPathUtilities
     protected static void processCertA(
         CertPath certPath,
         PKIXExtendedParameters paramsPKIX,
+        PKIXExtendedBuilderParameters builderParams,
         Date validityDate,
         PKIXCertRevocationChecker revocationChecker,
         int index,
@@ -1366,7 +1377,7 @@ class RFC3280CertPathUtilities
         //
         if (revocationChecker != null)
         {
-            revocationChecker.initialize(new PKIXCertRevocationCheckerParameters(paramsPKIX, validityDate, certPath,
+            revocationChecker.initialize(new ProvCertRevocationCheckerParameters(paramsPKIX, builderParams, validityDate, certPath,
                 index, sign, workingPublicKey));
 
             revocationChecker.check(cert);
@@ -1642,7 +1653,8 @@ class RFC3280CertPathUtilities
                 }
 
                 // (f)
-                Set keys = processCRLF(crl, cert, defaultCRLSignCert, defaultCRLSignKey, paramsPKIX, certPathCerts, helper);
+                Set keys = processCRLF(crl, cert, defaultCRLSignCert, defaultCRLSignKey, paramsPKIX,
+                    ProvCertRevocationCheckerParameters.getBuilderParams(params), certPathCerts, helper);
                 // (g)
                 PublicKey key = processCRLG(crl, keys);
 
@@ -1855,7 +1867,12 @@ class RFC3280CertPathUtilities
             }
             catch (AnnotatedException e)
             {
-                lastException = e;
+                // This distribution point is synthesized from the issuer, so if the certificate's own
+                // distribution points have already failed, theirs is the failure to report (github #800).
+                if (lastException == null)
+                {
+                    lastException = e;
+                }
             }
             catch (RecoverableCertPathValidatorException e)
             {
@@ -1886,7 +1903,7 @@ class RFC3280CertPathUtilities
             df.setTimeZone(TimeZone.getTimeZone("UTC"));
             String message = "Certificate revocation after " + df.format(certStatus.getRevocationDate());
             message += ", reason: " + crlReasons[certStatus.getCertStatus()];
-            throw new AnnotatedException(message);
+            throw new AnnotatedRevocationException(message);
         }
         if (!reasonsMask.isAllReasons() && certStatus.getCertStatus() == CertStatus.UNREVOKED)
         {
@@ -2437,21 +2454,45 @@ class RFC3280CertPathUtilities
 
     private static String getUnsupportedCriticalExtensionMessage(Set criticalExtensions)
     {
-        // TODO Still susceptible to sort order for stable error messages
-        StringBuffer sb = new StringBuffer("Certificate has unsupported critical extension: [");
+        // Sort the OID strings so the message is stable regardless of Set iteration order. The 1.1
+        // java.util backport has no Collections.sort (nor Comparable), so shell-sort them here.
+        String[] sorted = new String[criticalExtensions.size()];
+        int count = 0;
         Iterator it = criticalExtensions.iterator();
-        if (it.hasNext())
+        while (it.hasNext())
         {
-            for (;;)
+            sorted[count++] = (String)it.next();
+        }
+
+        int gap = 1;
+        while (gap <= count / 3)
+        {
+            gap = gap * 3 + 1;
+        }
+        while (gap > 0)
+        {
+            for (int i = gap; i < count; ++i)
             {
-                String oid = (String)it.next();
-                sb.append(oid);
-                if (!it.hasNext())
+                String oid = sorted[i];
+                int pos = i;
+                while (pos >= gap && sorted[pos - gap].compareTo(oid) > 0)
                 {
-                    break;
+                    sorted[pos] = sorted[pos - gap];
+                    pos -= gap;
                 }
+                sorted[pos] = oid;
+            }
+            gap = (gap - 1) / 3;
+        }
+
+        StringBuffer sb = new StringBuffer("Certificate has unsupported critical extension: [");
+        for (int i = 0; i != count; ++i)
+        {
+            if (i != 0)
+            {
                 sb.append(", ");
             }
+            sb.append(sorted[i]);
         }
         sb.append(']');
         return sb.toString();

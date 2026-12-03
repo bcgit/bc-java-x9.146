@@ -85,7 +85,7 @@ public class Salsa20Engine
      *
      * @param forEncryption whether or not we are for encryption.
      * @param params the parameters required to set up the cipher.
-     * @exception IllegalArgumentException if the params argument is
+     * @throws IllegalArgumentException if the params argument is
      * inappropriate.
      */
     public void init(
@@ -278,7 +278,47 @@ public class Salsa20Engine
             throw new MaxBytesExceededException("2^70 byte limit per IV would be exceeded; Change IV");
         }
 
-        for (int i = 0; i < len; i++)
+        // output overlapping the input from ahead of it would overwrite input not yet read, so the input is first moved to where the output goes
+        if (in == out && inOff < outOff && outOff - inOff < len)
+        {
+            System.arraycopy(in, inOff, out, outOff, len);
+            inOff = outOff;
+        }
+
+        int i = 0;
+
+        /* The rest of a partly used block */
+        for (; i < len && index != 0; i++)
+        {
+            out[i + outOff] = (byte)(keyStream[index] ^ in[i + inOff]);
+            index = (index + 1) & 63;
+
+            if (index == 0)
+            {
+                advanceCounter();
+                generateKeyStream(keyStream);
+            }
+        }
+
+        /*
+         * Whole blocks, from the block boundary that leaves - or from i == len, where this does nothing - with no
+         * per-byte index arithmetic. Byte by byte and in order, as the other loops, so in and out may still overlap
+         * (output ahead of the input having been dealt with above); and like them, the next block's keystream is generated as soon as one block is used up.
+         */
+        for (; len - i >= 64; i += 64)
+        {
+            final int inPos = inOff + i, outPos = outOff + i;
+            for (int j = 0; j < 64; ++j)
+            {
+                out[outPos + j] = (byte)(keyStream[j] ^ in[inPos + j]);
+            }
+
+            advanceCounter();
+            generateKeyStream(keyStream);
+        }
+
+        /* The start of the next block */
+        for (; i < len; i++)
         {
             out[i + outOff] = (byte)(keyStream[index] ^ in[i + inOff]);
             index = (index + 1) & 63;

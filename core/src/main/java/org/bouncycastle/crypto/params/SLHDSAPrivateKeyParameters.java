@@ -28,8 +28,15 @@ public class SLHDSAPrivateKeyParameters
     public SLHDSAPrivateKeyParameters(SLHDSAParameters parameters, byte[] skSeed, byte[] prf, byte[] pkSeed, byte[] pkRoot)
     {
         super(true, parameters);
-        this.sk = new SK(skSeed, prf);
-        this.pk = new PK(pkSeed, pkRoot);
+
+        int n = parameters.getN();
+        checkLength(skSeed, n, "skSeed");
+        checkLength(prf, n, "prf");
+        checkLength(pkSeed, n, "pkSeed");
+        checkLength(pkRoot, n, "pkRoot");
+
+        this.sk = new SK(Arrays.clone(skSeed), Arrays.clone(prf));
+        this.pk = new PK(Arrays.clone(pkSeed), Arrays.clone(pkRoot));
     }
 
     SLHDSAPrivateKeyParameters(SLHDSAParameters parameters, SK sk, PK pk)
@@ -94,6 +101,18 @@ public class SLHDSAPrivateKeyParameters
         return destroyed;
     }
 
+    private static void checkLength(byte[] value, int expectedLength, String name)
+    {
+        if (value == null)
+        {
+            throw new NullPointerException("'" + name + "' cannot be null");
+        }
+        if (value.length != expectedLength)
+        {
+            throw new IllegalArgumentException("'" + name + "' has invalid length");
+        }
+    }
+
     private byte[] cloneWithCheck(byte[] fieldValue)
     {
         byte[] rv = Arrays.clone(fieldValue);
@@ -105,7 +124,7 @@ public class SLHDSAPrivateKeyParameters
         return rv;
     }
 
-    private static class PK
+    static class PK
     {
         final byte[] seed;
         final byte[] root;
@@ -117,7 +136,7 @@ public class SLHDSAPrivateKeyParameters
         }
     }
 
-    private static class SK
+    static class SK
     {
         final byte[] seed;
         final byte[] prf;

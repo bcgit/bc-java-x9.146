@@ -16,17 +16,16 @@ import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1EncodableVector;
 import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.ASN1Integer;
+import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1RelativeOID;
 import org.bouncycastle.asn1.DERBitString;
+import org.bouncycastle.asn1.DERNull;
 import org.bouncycastle.asn1.DEROctetString;
 import org.bouncycastle.asn1.DERSequence;
-import org.bouncycastle.asn1.DERUTF8String;
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
 import org.bouncycastle.asn1.plants.MTCObjectIdentifiers;
 import org.bouncycastle.asn1.sec.SECNamedCurves;
-import org.bouncycastle.asn1.x500.AttributeTypeAndValue;
-import org.bouncycastle.asn1.x500.RDN;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.MTCCertificationAuthority;
@@ -37,21 +36,34 @@ import org.bouncycastle.asn1.x509.Time;
 import org.bouncycastle.asn1.x509.Validity;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.ExtensionsGenerator;
+import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.asn1.x509.GeneralNames;
+import org.bouncycastle.asn1.x509.V3TBSCertificateGenerator;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
+import org.bouncycastle.cert.plants.CosignerRequirement;
 import org.bouncycastle.cert.plants.ListMerkleTreeNodeSource;
 import org.bouncycastle.cert.plants.MTCCertAuth;
 import org.bouncycastle.cert.plants.MTCContentSigner;
+import org.bouncycastle.cert.plants.MTCCosignature;
 import org.bouncycastle.cert.plants.MTCCosignedMessage;
+import org.bouncycastle.cert.plants.MTCCosignedSubtree;
 import org.bouncycastle.cert.plants.MTCCosignerVerifier;
 import org.bouncycastle.cert.plants.MTCLog;
+import org.bouncycastle.cert.plants.MTCLogEntry;
+import org.bouncycastle.cert.plants.MTCLogEntryExtension;
+import org.bouncycastle.cert.plants.MTCLogEntryType;
 import org.bouncycastle.cert.plants.MTCSignature;
 import org.bouncycastle.cert.plants.MTCSignatureVerifierProvider;
+import org.bouncycastle.cert.plants.MerkleTreeCertEntry;
 import org.bouncycastle.cert.plants.MerkleTreeCertEntryExtension;
+import org.bouncycastle.cert.plants.MerkleTreeCertEntryType;
 import org.bouncycastle.cert.plants.MerkleTreeCertificateValidator;
 import org.bouncycastle.cert.plants.MerkleTreeHash;
 import org.bouncycastle.cert.plants.MerkleTreeNodeSource;
 import org.bouncycastle.cert.plants.MerkleTreePrimitives;
+import org.bouncycastle.cert.plants.TrustAnchorIDs;
 import org.bouncycastle.cert.plants.bc.BcMTCCosigner;
 import org.bouncycastle.cert.plants.bc.BcMTCCosignerVerifierProvider;
 import org.bouncycastle.cert.plants.bc.BcMTCSignatureVerifier;
@@ -65,6 +77,7 @@ import org.bouncycastle.crypto.generators.MLDSAKeyPairGenerator;
 import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters;
 import org.bouncycastle.crypto.params.ECKeyGenerationParameters;
 import org.bouncycastle.crypto.params.ECNamedDomainParameters;
+import org.bouncycastle.crypto.params.ECPublicKeyParameters;
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters;
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters;
 import org.bouncycastle.crypto.params.MLDSAKeyGenerationParameters;
@@ -73,18 +86,21 @@ import org.bouncycastle.crypto.signers.ECDSASigner;
 import org.bouncycastle.crypto.signers.Ed25519Signer;
 import org.bouncycastle.crypto.signers.HMacDSAKCalculator;
 import org.bouncycastle.crypto.signers.MLDSASigner;
+import org.bouncycastle.crypto.signers.PlainDSAEncoding;
+import org.bouncycastle.crypto.signers.StandardDSAEncoding;
 import org.bouncycastle.crypto.util.SubjectPublicKeyInfoFactory;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.ContentVerifier;
 import org.bouncycastle.operator.ContentVerifierProvider;
 import org.bouncycastle.util.BigIntegers;
+import org.bouncycastle.util.Strings;
 import org.bouncycastle.util.test.SimpleTest;
 
 /**
  * Tests for the Merkle Tree Certificates implementation, exercising the
  * primitives, cosignature verification, and full certificate validation paths
- * defined by draft-ietf-plants-merkle-tree-certs-05.
+ * defined by draft-ietf-plants-merkle-tree-certs-07.
  */
 public class MerkleTreeCertificatesTest
     extends SimpleTest
@@ -365,20 +381,39 @@ public class MerkleTreeCertificatesTest
                 MerkleTreePrimitives.generateSubtreeConsistencyProof(4, 8, 6, fLeaves, hashFunc); // end > n
             }
         });
-        testException("is empty or not covered by", "IllegalArgumentException", new TestExceptionOperation()
+        testException("is invalid or not covered by", "IllegalArgumentException", new TestExceptionOperation()
         {
             public void operation()
             {
                 MerkleTreePrimitives.generateSubtreeConsistencyProof(4, 8, 16, fLeaves, hashFunc); // n > entries
             }
         });
-        testException("is empty or not covered by", "IllegalArgumentException", new TestExceptionOperation()
+        testException("is invalid or not covered by", "IllegalArgumentException", new TestExceptionOperation()
         {
             public void operation()
             {
-                MerkleTreePrimitives.computeMerkleTreeHash(fLeaves, 5, 5, hashFunc);
+                MerkleTreePrimitives.computeMerkleTreeHash(fLeaves, 6, 5, hashFunc);
             }
         });
+
+        // The empty subtree [5, 5): MTH is HASH(""), its consistency proof with any
+        // tree is empty, and verification accepts exactly that pair (Section 4.4.3 step 2).
+        byte[] emptyHash = hashFunc.hashRaw(new byte[0]);
+        isTrue("MTH of empty range is HASH(\"\")",
+            areEqual(emptyHash, MerkleTreePrimitives.computeMerkleTreeHash(fLeaves, 5, 5, hashFunc)));
+        isTrue("MTH of empty range from a node source",
+            areEqual(emptyHash, new ListMerkleTreeNodeSource(fLeaves, hashFunc).getFullSubtreeHash(5, 5)));
+        List<byte[]> emptyProof = MerkleTreePrimitives.generateSubtreeConsistencyProof(5, 5, 8, fLeaves, hashFunc);
+        isTrue("empty subtree has empty consistency proof", emptyProof.isEmpty());
+        byte[] root8 = MerkleTreePrimitives.computeMerkleTreeHash(fLeaves, 0, 8, hashFunc);
+        isTrue("empty subtree consistency proof verifies", MerkleTreePrimitives.verifySubtreeConsistencyProof(
+            5, 5, 8, emptyHash, root8, emptyProof, hashFunc));
+        isTrue("empty subtree rejects a non-empty proof", !MerkleTreePrimitives.verifySubtreeConsistencyProof(
+            5, 5, 8, emptyHash, root8, Collections.singletonList(root8), hashFunc));
+        isTrue("empty subtree rejects a wrong hash", !MerkleTreePrimitives.verifySubtreeConsistencyProof(
+            5, 5, 8, root8, root8, emptyProof, hashFunc));
+        isTrue("empty subtree past the tree end is rejected", !MerkleTreePrimitives.verifySubtreeConsistencyProof(
+            9, 9, 8, emptyHash, root8, emptyProof, hashFunc));
     }
 
     public void testNodeSourceProofGeneration()
@@ -486,11 +521,16 @@ public class MerkleTreeCertificatesTest
                 }, 0, 4, hashFunc);
             }
         });
-        testException("is empty", "IllegalArgumentException", new TestExceptionOperation()
+        // The empty range is HASH("") and is answered without consulting the source.
+        int requestsBefore = requests[0];
+        isTrue("MTH of empty range from a node source is HASH(\"\")", areEqual(
+            hashFunc.hashRaw(new byte[0]), MerkleTreePrimitives.computeMerkleTreeHash(log, 4, 4, hashFunc)));
+        isTrue("empty range made no request", requests[0] == requestsBefore);
+        testException("is invalid", "IllegalArgumentException", new TestExceptionOperation()
         {
             public void operation()
             {
-                MerkleTreePrimitives.computeMerkleTreeHash(log, 4, 4, hashFunc);
+                MerkleTreePrimitives.computeMerkleTreeHash(log, 5, 4, hashFunc);
             }
         });
         testException("nodes must not be null", "IllegalArgumentException", new TestExceptionOperation()
@@ -512,6 +552,34 @@ public class MerkleTreeCertificatesTest
                 adapted.getFullSubtreeHash(8, 16);
             }
         });
+
+        // The adapter keeps the nodes it computes and reads the list in place, so a
+        // source built over a growing log answers for the appended entries too, with
+        // the same results as a source built after the fact, and the hashes it hands
+        // out are copies that a caller cannot corrupt the cache through.
+        List<byte[]> growing = new ArrayList<byte[]>(leaves.subList(0, 9));
+        ListMerkleTreeNodeSource source = new ListMerkleTreeNodeSource(growing, hashFunc);
+        byte[] root9 = MerkleTreePrimitives.computeMerkleTreeHash(source, 0, 9, hashFunc);
+        isTrue("root of 9 from a growing source", areEqual(
+            MerkleTreePrimitives.computeMerkleTreeHash(leaves, 0, 9, hashFunc), root9));
+        root9[0] ^= 0x01;
+        isTrue("a returned node is a copy", areEqual(
+            MerkleTreePrimitives.computeMerkleTreeHash(leaves, 0, 9, hashFunc),
+            MerkleTreePrimitives.computeMerkleTreeHash(source, 0, 9, hashFunc)));
+        growing.addAll(leaves.subList(9, 14));
+        isTrue("source size follows the list", source.size() == 14);
+        isTrue("root of 14 after appending", areEqual(
+            MerkleTreePrimitives.computeMerkleTreeHash(leaves, 0, 14, hashFunc),
+            MerkleTreePrimitives.computeMerkleTreeHash(source, 0, 14, hashFunc)));
+        isTrue("consistency proof after appending", sameHashes(
+            MerkleTreePrimitives.generateSubtreeConsistencyProof(8, 13, 14, leaves, hashFunc),
+            MerkleTreePrimitives.generateSubtreeConsistencyProof(8, 13, 14, source, hashFunc)));
+        for (int index = 0; index < 14; index++)
+        {
+            isTrue("inclusion proof " + index + " after appending", sameHashes(
+                MerkleTreePrimitives.generateSubtreeInclusionProof(index, 0, 14, leaves, hashFunc),
+                MerkleTreePrimitives.generateSubtreeInclusionProof(index, 0, 14, source, hashFunc)));
+        }
     }
 
     private boolean sameHashes(List<byte[]> a, List<byte[]> b)
@@ -539,10 +607,49 @@ public class MerkleTreeCertificatesTest
         isEquals(8, subtrees.get(1)[0]);
         isEquals(13, subtrees.get(1)[1]);
 
+        // Section 4.5.1 step 1: an interval of at most one entry is covered by
+        // itself and the empty subtree [end, end), so the result is always two.
         subtrees = MerkleTreePrimitives.findCoveringSubtrees(7, 8);
-        isEquals(1, subtrees.size());
+        isEquals(2, subtrees.size());
         isEquals(7, subtrees.get(0)[0]);
         isEquals(8, subtrees.get(0)[1]);
+        isEquals(8, subtrees.get(1)[0]);
+        isEquals(8, subtrees.get(1)[1]);
+
+        subtrees = MerkleTreePrimitives.findCoveringSubtrees(9, 9);
+        isEquals(2, subtrees.size());
+        isEquals(9, subtrees.get(0)[0]);
+        isEquals(9, subtrees.get(0)[1]);
+        isEquals(9, subtrees.get(1)[0]);
+        isEquals(9, subtrees.get(1)[1]);
+
+        // Appendix C.2.4 large-tree samples.
+        subtrees = MerkleTreePrimitives.findCoveringSubtrees(0x0L, 0x800000000000L);
+        isEquals(0x0L, subtrees.get(0)[0]);
+        isEquals(0x400000000000L, subtrees.get(0)[1]);
+        isEquals(0x400000000000L, subtrees.get(1)[0]);
+        isEquals(0x800000000000L, subtrees.get(1)[1]);
+
+        subtrees = MerkleTreePrimitives.findCoveringSubtrees(0x500000000000L, 0xd00000000000L);
+        isEquals(0x400000000000L, subtrees.get(0)[0]);
+        isEquals(0x800000000000L, subtrees.get(0)[1]);
+        isEquals(0x800000000000L, subtrees.get(1)[0]);
+        isEquals(0xd00000000000L, subtrees.get(1)[1]);
+
+        subtrees = MerkleTreePrimitives.findCoveringSubtrees(0x7fffffffffffL, 0x800000000001L);
+        isEquals(0x7fffffffffffL, subtrees.get(0)[0]);
+        isEquals(0x800000000000L, subtrees.get(0)[1]);
+        isEquals(0x800000000000L, subtrees.get(1)[0]);
+        isEquals(0x800000000001L, subtrees.get(1)[1]);
+
+        testException("start must not exceed end", "IllegalArgumentException", new TestExceptionOperation()
+        {
+            public void operation()
+                throws Exception
+            {
+                MerkleTreePrimitives.findCoveringSubtrees(9, 8);
+            }
+        });
 
         subtrees = MerkleTreePrimitives.findCoveringSubtrees(7, 9);
         isEquals(2, subtrees.size());
@@ -563,10 +670,21 @@ public class MerkleTreeCertificatesTest
         isTrue("[3, 5) is invalid (start not multiple of 2)", !MerkleTreePrimitives.isValidSubtree(3, 5));
         isTrue("[6, 10) is invalid (start not multiple of 4)", !MerkleTreePrimitives.isValidSubtree(6, 10));
 
-        // Degenerate ranges.
-        isTrue("end == start is invalid", !MerkleTreePrimitives.isValidSubtree(5, 5));
+        // Degenerate ranges: [x, x) is valid for every x (BIT_CEIL(0) is 1).
+        isTrue("end == start is valid", MerkleTreePrimitives.isValidSubtree(5, 5));
+        isTrue("[0, 0) is valid", MerkleTreePrimitives.isValidSubtree(0, 0));
         isTrue("end < start is invalid", !MerkleTreePrimitives.isValidSubtree(10, 5));
         isTrue("negative start is invalid", !MerkleTreePrimitives.isValidSubtree(-1, 5));
+
+        // Appendix C.2.1 large-tree cases, up to the 2^63 - 1 that a long can hold.
+        isTrue("[0, 2^47 + 1) is valid", MerkleTreePrimitives.isValidSubtree(0, (1L << 47) + 1));
+        isTrue("[0, 2^48 - 1) is valid", MerkleTreePrimitives.isValidSubtree(0, (1L << 48) - 1));
+        isTrue("[0, 2^62 + 1) is valid", MerkleTreePrimitives.isValidSubtree(0, (1L << 62) + 1));
+        isTrue("[0, 2^63 - 1) is valid", MerkleTreePrimitives.isValidSubtree(0, Long.MAX_VALUE));
+        isTrue("[2^46, 2^47 + 1) is invalid", !MerkleTreePrimitives.isValidSubtree(1L << 46, (1L << 47) + 1));
+        isTrue("[2^46, 2^48 - 1) is invalid", !MerkleTreePrimitives.isValidSubtree(1L << 46, (1L << 48) - 1));
+        isTrue("[2^61, 2^62 + 1) is invalid", !MerkleTreePrimitives.isValidSubtree(1L << 61, (1L << 62) + 1));
+        isTrue("[2^61, 2^63 - 1) is invalid", !MerkleTreePrimitives.isValidSubtree(1L << 61, Long.MAX_VALUE));
     }
 
     public void testCosignatureVerificationECDSA()
@@ -588,21 +706,26 @@ public class MerkleTreeCertificatesTest
         digest.doFinal(hash, 0);
 
         BigInteger[] rs = signer.generateSignature(hash);
-        byte[] r = BigIntegers.asUnsignedByteArray(32, rs[0]);
-        byte[] s = BigIntegers.asUnsignedByteArray(32, rs[1]);
-        byte[] signature = new byte[64];
-        System.arraycopy(r, 0, signature, 0, 32);
-        System.arraycopy(s, 0, signature, 32, 32);
+        BigInteger order = ((ECPublicKeyParameters)ecdsaKeyPair.getPublic()).getParameters().getN();
+        byte[] signature = StandardDSAEncoding.INSTANCE.encode(order, rs[0], rs[1]);
+        isTrue("ECDSA cosignature is DER encoded", signature[0] == 0x30);
 
-        byte[] cosignedMessage = MTCCosignedMessage.encode(logId, start, end, subtreeHash, cosignerId);
+        byte[] cosignedMessage = MTCCosignedSubtree.encode(logId, start, end, subtreeHash, cosignerId);
         BcMTCSignatureVerifier ecdsaVerifier = new BcMTCSignatureVerifier(
             "ECDSA-P256-SHA256", ecdsaKeyPair.getPublic());
 
         isTrue("ECDSA cosignature verifies", ecdsaVerifier.verify(cosignedMessage, signature));
         isTrue("bound algorithm surfaced", "ECDSA-P256-SHA256".equals(ecdsaVerifier.getAlgorithm()));
 
-        signature[0] ^= 0x01;
+        // the fixed-width r||s form used before 1.87 is no longer accepted
+        byte[] plain = PlainDSAEncoding.INSTANCE.encode(order, rs[0], rs[1]);
+        isTrue("plain r||s ECDSA signature rejected", !ecdsaVerifier.verify(cosignedMessage, plain));
+
+        signature[signature.length - 1] ^= 0x01;
         isTrue("Tampered ECDSA signature rejected", !ecdsaVerifier.verify(cosignedMessage, signature));
+
+        signature[0] ^= 0x01;
+        isTrue("Undecodable ECDSA signature rejected", !ecdsaVerifier.verify(cosignedMessage, signature));
     }
 
     public void testCosignatureVerificationEd25519()
@@ -620,7 +743,7 @@ public class MerkleTreeCertificatesTest
         signer.update(signedData, 0, signedData.length);
         byte[] signature = signer.generateSignature();
 
-        byte[] cosignedMessage = MTCCosignedMessage.encode(logId, start, end, subtreeHash, cosignerId);
+        byte[] cosignedMessage = MTCCosignedSubtree.encode(logId, start, end, subtreeHash, cosignerId);
         BcMTCSignatureVerifier ed25519Verifier = new BcMTCSignatureVerifier(
             "Ed25519", ed25519KeyPair.getPublic());
 
@@ -656,19 +779,15 @@ public class MerkleTreeCertificatesTest
         digest.doFinal(hash, 0);
 
         BigInteger[] rs = signer.generateSignature(hash);
-        byte[] r = BigIntegers.asUnsignedByteArray(48, rs[0]);
-        byte[] s = BigIntegers.asUnsignedByteArray(48, rs[1]);
-        byte[] signature = new byte[96];
-        System.arraycopy(r, 0, signature, 0, 48);
-        System.arraycopy(s, 0, signature, 48, 48);
+        byte[] signature = StandardDSAEncoding.INSTANCE.encode(ecParams.getN(), rs[0], rs[1]);
 
-        byte[] cosignedMessage = MTCCosignedMessage.encode(logId, start, end, subtreeHash, cosignerId);
+        byte[] cosignedMessage = MTCCosignedSubtree.encode(logId, start, end, subtreeHash, cosignerId);
         BcMTCSignatureVerifier verifier = new BcMTCSignatureVerifier(
             "ECDSA-P384-SHA384", p384KeyPair.getPublic());
 
         isTrue("ECDSA-P384 cosignature verifies", verifier.verify(cosignedMessage, signature));
 
-        signature[0] ^= 0x01;
+        signature[signature.length - 1] ^= 0x01;
         isTrue("Tampered ECDSA-P384 signature rejected", !verifier.verify(cosignedMessage, signature));
     }
 
@@ -710,7 +829,7 @@ public class MerkleTreeCertificatesTest
         signer.update(signedData, 0, signedData.length);
         byte[] signature = signer.generateSignature();
 
-        byte[] cosignedMessage = MTCCosignedMessage.encode(logId, start, end, subtreeHash, cosignerId);
+        byte[] cosignedMessage = MTCCosignedSubtree.encode(logId, start, end, subtreeHash, cosignerId);
         BcMTCSignatureVerifier verifier = new BcMTCSignatureVerifier(alg, kp.getPublic());
 
         isTrue(alg + " cosignature verifies", verifier.verify(cosignedMessage, signature));
@@ -736,7 +855,7 @@ public class MerkleTreeCertificatesTest
         signer.update(signedData, 0, signedData.length);
         byte[] signature = signer.generateSignature();
 
-        byte[] cosignedMessage = MTCCosignedMessage.encode(logId, start, end, subtreeHash, cosignerId);
+        byte[] cosignedMessage = MTCCosignedSubtree.encode(logId, start, end, subtreeHash, cosignerId);
 
         MTCCosignerVerifier cosignerVerifier =
             BcMTCCosignerVerifierProvider.singleCosigner(cosignerId, ed25519KeyPair.getPublic())
@@ -948,7 +1067,7 @@ public class MerkleTreeCertificatesTest
         signer.update(signedData, 0, signedData.length);
         byte[] signature = signer.generateSignature();
 
-        List<MTCSignature> sigs = Collections.singletonList(new MTCSignature(cosignerId, signature));
+        List<MTCCosignature> sigs = Collections.singletonList(new MTCCosignature(cosignerId, signature));
         org.bouncycastle.cert.plants.MTCProof proof = new org.bouncycastle.cert.plants.MTCProof(
             start, end, siblingHash, sigs);
 
@@ -960,7 +1079,7 @@ public class MerkleTreeCertificatesTest
             .addCosigner(cosignerId, ed25519KeyPair.getPublic())
             .build();
 
-        MerkleTreeCertificateValidator.ValidationParams params =
+        final MerkleTreeCertificateValidator.ValidationParams params =
             new MerkleTreeCertificateValidator.ValidationParams(
                 cosigners,
                 hashFunc, Collections.<MerkleTreeCertificateValidator.TrustedSubtree>emptyList(),
@@ -1065,6 +1184,93 @@ public class MerkleTreeCertificatesTest
             );
         isTrue("Floor at exactly this serial leaves the certificate valid",
             MerkleTreeCertificateValidator.validateCertificate(cert, floorAtSerial));
+
+        // the DER encoding validates through the byte[] overload too
+        isTrue("DER encoding validates", MerkleTreeCertificateValidator.validateCertificate(cert.getEncoded(), params));
+
+        // github #2589: Section 7.2 step 1 checks the TBSCertificate's signature field, which the log entry omits.
+        AlgorithmIdentifier[] badInnerAlgs = new AlgorithmIdentifier[]{
+            new AlgorithmIdentifier(NISTObjectIdentifiers.id_ml_dsa_44),
+            new AlgorithmIdentifier(MTCObjectIdentifiers.id_alg_mtcProof, DERNull.INSTANCE)
+        };
+        for (int i = 0; i != badInnerAlgs.length; i++)
+        {
+            final byte[] badEncoding = new DERSequence(new ASN1Encodable[]{
+                buildTBSCertificate(tbsEntry, serial, badInnerAlgs[i], spki), sigAlg, signatureValue}).getEncoded();
+
+            testException("TBSCertificate signature field is not id-alg-mtcProof", "SecurityException", new TestExceptionOperation()
+            {
+                public void operation()
+                    throws Exception
+                {
+                    MerkleTreeCertificateValidator.validateCertificate(new X509CertificateHolder(badEncoding), params);
+                }
+            });
+            testException("TBSCertificate signature field is not id-alg-mtcProof", "SecurityException", new TestExceptionOperation()
+            {
+                public void operation()
+                    throws Exception
+                {
+                    MerkleTreeCertificateValidator.validateCertificate(badEncoding, params);
+                }
+            });
+        }
+
+        // the signature field with a non-minimal (long form) length: same value, so only the byte[] overload can see it.
+        byte[] derSigAlg = sigAlg.getEncoded(ASN1Encoding.DER);
+        byte[] berSigAlg = new byte[derSigAlg.length + 1];
+        berSigAlg[0] = 0x30;
+        berSigAlg[1] = (byte)0x81;
+        System.arraycopy(derSigAlg, 1, berSigAlg, 2, derSigAlg.length - 1);
+        final byte[] berEncoding = derSequence(new byte[][]{
+            derSequence(new byte[][]{ new ASN1Integer(serial).getEncoded(), berSigAlg, tbsEntry.getIssuer().getEncoded(),
+                tbsEntry.getValidity().getEncoded(), tbsEntry.getSubject().getEncoded(), spki.getEncoded() }),
+            derSigAlg, signatureValue.getEncoded() });
+
+        isTrue("BER signature field is invisible to the holder overload",
+            MerkleTreeCertificateValidator.validateCertificate(new X509CertificateHolder(berEncoding), params));
+        testException("certificate is not DER encoded", "SecurityException", new TestExceptionOperation()
+        {
+            public void operation()
+                throws Exception
+            {
+                MerkleTreeCertificateValidator.validateCertificate(berEncoding, params);
+            }
+        });
+    }
+
+    /**
+     * Wrap already encoded elements in a SEQUENCE with a DER length, leaving their own encodings untouched.
+     */
+    private static byte[] derSequence(byte[][] elements)
+    {
+        ByteArrayOutputStream content = new ByteArrayOutputStream();
+        for (int i = 0; i != elements.length; i++)
+        {
+            content.write(elements[i], 0, elements[i].length);
+        }
+
+        int len = content.size();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(0x30);
+        if (len < 0x80)
+        {
+            out.write(len);
+        }
+        else if (len < 0x100)
+        {
+            out.write(0x81);
+            out.write(len);
+        }
+        else
+        {
+            out.write(0x82);
+            out.write(len >> 8);
+            out.write(len);
+        }
+        byte[] c = content.toByteArray();
+        out.write(c, 0, c.length);
+        return out.toByteArray();
     }
 
     public void testMalformedInclusionProofLengthRejected()
@@ -1080,7 +1286,7 @@ public class MerkleTreeCertificatesTest
         // 31 bytes — not a multiple of the SHA-256 hash size, so the proof's
         // hash list cannot be reconstructed.
         org.bouncycastle.cert.plants.MTCProof proof = new org.bouncycastle.cert.plants.MTCProof(
-            42, 44, new byte[31], Collections.<MTCSignature>emptyList());
+            42, 44, new byte[31], Collections.<MTCCosignature>emptyList());
 
         final X509CertificateHolder cert = new X509CertificateHolder(
             new DERSequence(new ASN1Encodable[]{tbs, sigAlg, new DERBitString(proof.encode())}).getEncoded());
@@ -1140,7 +1346,7 @@ public class MerkleTreeCertificatesTest
         byte[] subtreeHash = hashFunc.hashNode(entryHash, siblingHash);
 
         org.bouncycastle.cert.plants.MTCProof proof = new org.bouncycastle.cert.plants.MTCProof(
-            start, end, siblingHash, Collections.<MTCSignature>emptyList());
+            start, end, siblingHash, Collections.<MTCCosignature>emptyList());
 
         DERBitString signatureValue = new DERBitString(proof.encode());
         final X509CertificateHolder cert = new X509CertificateHolder(
@@ -1251,17 +1457,17 @@ public class MerkleTreeCertificatesTest
         byte[] sigBytes = new byte[64];
 
         // Correctly ordered: shorter cosigner_id first.
-        List<MTCSignature> good = new ArrayList<MTCSignature>();
-        good.add(new MTCSignature(cosignerShort, sigBytes));
-        good.add(new MTCSignature(cosignerLong, sigBytes));
+        List<MTCCosignature> good = new ArrayList<MTCCosignature>();
+        good.add(new MTCCosignature(cosignerShort, sigBytes));
+        good.add(new MTCCosignature(cosignerLong, sigBytes));
         org.bouncycastle.cert.plants.MTCProof proof = new org.bouncycastle.cert.plants.MTCProof(
             0L, 2L, hashFunc.hashLeaf("x".getBytes()), good);
         isTrue("ordered MTCProof accepted", proof.getSignatures().size() == 2);
 
         // Wrong order: longer first must be rejected by the constructor.
-        final List<MTCSignature> swapped = new ArrayList<MTCSignature>();
-        swapped.add(new MTCSignature(cosignerLong, sigBytes));
-        swapped.add(new MTCSignature(cosignerShort, sigBytes));
+        final List<MTCCosignature> swapped = new ArrayList<MTCCosignature>();
+        swapped.add(new MTCCosignature(cosignerLong, sigBytes));
+        swapped.add(new MTCCosignature(cosignerShort, sigBytes));
         testException("not in canonical order", "IllegalArgumentException", new TestExceptionOperation()
         {
             public void operation()
@@ -1272,9 +1478,9 @@ public class MerkleTreeCertificatesTest
         });
 
         // Duplicate cosigner_id must also be rejected by the constructor.
-        final List<MTCSignature> dup = new ArrayList<MTCSignature>();
-        dup.add(new MTCSignature(cosignerShort, sigBytes));
-        dup.add(new MTCSignature(cosignerShort, sigBytes));
+        final List<MTCCosignature> dup = new ArrayList<MTCCosignature>();
+        dup.add(new MTCCosignature(cosignerShort, sigBytes));
+        dup.add(new MTCCosignature(cosignerShort, sigBytes));
         testException("Duplicate cosigner_id", "IllegalArgumentException", new TestExceptionOperation()
         {
             public void operation()
@@ -1307,6 +1513,7 @@ public class MerkleTreeCertificatesTest
         sigsBaos.write((byte)0); sigsBaos.write((byte)sigBytes.length);
         sigsBaos.write(sigBytes);
         byte[] sigsBytes = sigsBaos.toByteArray();
+        baos.write((byte)(sigsBytes.length >>> 16));   // signatures<0..2^24-1>: 3-byte length prefix
         baos.write((byte)(sigsBytes.length >>> 8));
         baos.write((byte)sigsBytes.length);
         baos.write(sigsBytes);
@@ -1332,7 +1539,7 @@ public class MerkleTreeCertificatesTest
     {
         // Empty extensions list: encode begins with 0x00 0x00 followed by start.
         org.bouncycastle.cert.plants.MTCProof emptyExt = new org.bouncycastle.cert.plants.MTCProof(
-            0L, 2L, hashFunc.hashLeaf("x".getBytes()), Collections.<MTCSignature>emptyList());
+            0L, 2L, hashFunc.hashLeaf("x".getBytes()), Collections.<MTCCosignature>emptyList());
         byte[] emptyBytes = emptyExt.encode();
         isTrue("extensions length prefix is 2 bytes 0x0000",
             emptyBytes[0] == 0 && emptyBytes[1] == 0);
@@ -1344,11 +1551,11 @@ public class MerkleTreeCertificatesTest
             Arrays.equals(new byte[]{0, 0}, emptyReparsed.getExtensionsWire()));
 
         // Non-empty: two extensions in ascending type order.
-        List<MerkleTreeCertEntryExtension> exts = new ArrayList<MerkleTreeCertEntryExtension>();
-        exts.add(new MerkleTreeCertEntryExtension(1, new byte[]{1, 2, 3}));
-        exts.add(new MerkleTreeCertEntryExtension(42, new byte[0]));
+        List<MTCLogEntryExtension> exts = new ArrayList<MTCLogEntryExtension>();
+        exts.add(new MTCLogEntryExtension(1, new byte[]{1, 2, 3}));
+        exts.add(new MTCLogEntryExtension(42, new byte[0]));
         org.bouncycastle.cert.plants.MTCProof proof = new org.bouncycastle.cert.plants.MTCProof(
-            exts, 0L, 2L, hashFunc.hashLeaf("x".getBytes()), Collections.<MTCSignature>emptyList());
+            exts, 0L, 2L, hashFunc.hashLeaf("x".getBytes()), Collections.<MTCCosignature>emptyList());
 
         // extensions wire = 2-byte total-length + per-extension (uint16 type + uint16 data_len + data).
         // type=1, data=[1,2,3] → 2 + 2 + 3 = 7 bytes
@@ -1387,9 +1594,9 @@ public class MerkleTreeCertificatesTest
         throws Exception
     {
         // Constructor rejects descending order.
-        final List<MerkleTreeCertEntryExtension> descending = new ArrayList<MerkleTreeCertEntryExtension>();
-        descending.add(new MerkleTreeCertEntryExtension(5, new byte[]{1}));
-        descending.add(new MerkleTreeCertEntryExtension(1, new byte[]{2}));
+        final List<MTCLogEntryExtension> descending = new ArrayList<MTCLogEntryExtension>();
+        descending.add(new MTCLogEntryExtension(5, new byte[]{1}));
+        descending.add(new MTCLogEntryExtension(1, new byte[]{2}));
         testException("not in ascending order", "IllegalArgumentException", new TestExceptionOperation()
         {
             public void operation()
@@ -1397,14 +1604,14 @@ public class MerkleTreeCertificatesTest
             {
                 new org.bouncycastle.cert.plants.MTCProof(
                     descending, 0L, 2L, hashFunc.hashLeaf("x".getBytes()),
-                    Collections.<MTCSignature>emptyList());
+                    Collections.<MTCCosignature>emptyList());
             }
         });
 
         // Constructor rejects duplicate extension_type.
-        final List<MerkleTreeCertEntryExtension> dup = new ArrayList<MerkleTreeCertEntryExtension>();
-        dup.add(new MerkleTreeCertEntryExtension(7, new byte[]{1}));
-        dup.add(new MerkleTreeCertEntryExtension(7, new byte[]{2}));
+        final List<MTCLogEntryExtension> dup = new ArrayList<MTCLogEntryExtension>();
+        dup.add(new MTCLogEntryExtension(7, new byte[]{1}));
+        dup.add(new MTCLogEntryExtension(7, new byte[]{2}));
         testException("Duplicate extension_type", "IllegalArgumentException", new TestExceptionOperation()
         {
             public void operation()
@@ -1412,7 +1619,7 @@ public class MerkleTreeCertificatesTest
             {
                 new org.bouncycastle.cert.plants.MTCProof(
                     dup, 0L, 2L, hashFunc.hashLeaf("x".getBytes()),
-                    Collections.<MTCSignature>emptyList());
+                    Collections.<MTCCosignature>emptyList());
             }
         });
 
@@ -1454,7 +1661,7 @@ public class MerkleTreeCertificatesTest
 
         // Build a stand-in certificate so computeEntryHash has something to walk.
         org.bouncycastle.cert.plants.MTCProof emptyProof = new org.bouncycastle.cert.plants.MTCProof(
-            0L, 1L, new byte[0], Collections.<MTCSignature>emptyList());
+            0L, 1L, new byte[0], Collections.<MTCCosignature>emptyList());
         X509CertificateHolder cert = org.bouncycastle.cert.plants.LandmarkCertificateManager.buildLandmarkCertificate(
             1, 0, dummyEntry, spki,
             new MerkleTreePrimitives.SubtreeInfo(0, 1),
@@ -1469,10 +1676,10 @@ public class MerkleTreeCertificatesTest
             Arrays.equals(hashDefault, hashEmptyWire));
 
         // A different wire (a single extension) must produce a different hash.
-        List<MerkleTreeCertEntryExtension> oneExt = Collections.singletonList(
-            new MerkleTreeCertEntryExtension(99, new byte[]{(byte)0xAA, (byte)0xBB}));
+        List<MTCLogEntryExtension> oneExt = Collections.singletonList(
+            new MTCLogEntryExtension(99, new byte[]{(byte)0xAA, (byte)0xBB}));
         org.bouncycastle.cert.plants.MTCProof withExt = new org.bouncycastle.cert.plants.MTCProof(
-            oneExt, 0L, 1L, new byte[0], Collections.<MTCSignature>emptyList());
+            oneExt, 0L, 1L, new byte[0], Collections.<MTCCosignature>emptyList());
         byte[] hashWithExt = MerkleTreeCertificateValidator.computeEntryHash(
             cert, withExt.getExtensionsWire(), hashFunc);
         isTrue("entry hash changes with non-empty extensions",
@@ -1480,7 +1687,7 @@ public class MerkleTreeCertificatesTest
     }
 
     /**
-     * Section 5.2.1 MerkleTreeCertEntryType enum: {@code null_entry(0)} and
+     * Section 5.2.1 MTCLogEntryType enum: {@code null_entry(0)} and
      * {@code tbs_cert_entry(1)}. Lock the values so computeEntryHash's wire
      * output stays in sync with the spec.
      */
@@ -1488,23 +1695,23 @@ public class MerkleTreeCertificatesTest
         throws Exception
     {
         isTrue("null_entry constant",
-            org.bouncycastle.cert.plants.MerkleTreeCertEntryType.NULL_ENTRY == 0);
+            org.bouncycastle.cert.plants.MTCLogEntryType.NULL_ENTRY == 0);
         isTrue("tbs_cert_entry constant",
-            org.bouncycastle.cert.plants.MerkleTreeCertEntryType.TBS_CERT_ENTRY == 1);
+            org.bouncycastle.cert.plants.MTCLogEntryType.TBS_CERT_ENTRY == 1);
     }
 
     /**
-     * Section 7.1: "The log hash algorithm is determined from the
-     * id-pe-mtcCertificationAuthority extension." When {@code authorityInfo}
-     * is supplied, the validator must reject a {@link MerkleTreeHash} whose
-     * {@link MerkleTreeHash#getAlgorithmIdentifier() algorithm} doesn't match
-     * the CA's published {@code logHash}.
+     * Section 5.5 (draft-06 onwards): MTCCertificationAuthority is
+     * {@code SEQUENCE { sigAlg, minSerial, maxSerial }} with the log hash
+     * carried by the extension type rather than a {@code logHash} field. A
+     * structure in that form is accepted as authority info by the validator;
+     * the four-element draft-05 encoding with a leading logHash is rejected.
      */
-    public void testValidatorEnforcesLogHash()
+    public void testAuthorityInfoWithoutLogHash()
         throws Exception
     {
-        // Build a minimal valid Merkle Tree cert + provider, then run two
-        // validations differing only in whether the CA's logHash matches.
+        // Build a minimal valid Merkle Tree cert + provider and validate it
+        // against the three-field authority info.
         final long logNumber = 1;
         final long index = 42;
         final long serial = (logNumber << 48) | index;
@@ -1526,7 +1733,7 @@ public class MerkleTreeCertificatesTest
         signer.init(true, ed25519KeyPair.getPrivate());
         signer.update(signedData, 0, signedData.length);
         byte[] signature = signer.generateSignature();
-        List<MTCSignature> sigs = Collections.singletonList(new MTCSignature(cosignerId, signature));
+        List<MTCCosignature> sigs = Collections.singletonList(new MTCCosignature(cosignerId, signature));
         org.bouncycastle.cert.plants.MTCProof proof = new org.bouncycastle.cert.plants.MTCProof(
             42L, 44L, siblingHash, sigs);
         DERBitString signatureValue = new DERBitString(proof.encode());
@@ -1537,11 +1744,9 @@ public class MerkleTreeCertificatesTest
             .addCosigner(cosignerId, ed25519KeyPair.getPublic())
             .build();
 
-        // Matching authority info: sha256 logHash, supplied hashFunction is also SHA-256.
         MTCCertificationAuthority matchingAuthority = new MTCCertificationAuthority(
-            new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha256),
             new AlgorithmIdentifier(MTCObjectIdentifiers.id_alg_mtcProof),
-            BigIntegers.ZERO, MTCCertificationAuthority.MAX_SERIAL);
+            MTCCertificationAuthority.MIN_SERIAL, MTCCertificationAuthority.MAX_SERIAL);
         MerkleTreeCertificateValidator.ValidationParams matching =
             new MerkleTreeCertificateValidator.ValidationParams(
                 cosigners,
@@ -1550,30 +1755,378 @@ public class MerkleTreeCertificatesTest
                 1,
                 hashFunc,
                 matchingAuthority);
-        isTrue("matching logHash accepted",
+        isTrue("three-field authority info accepted",
             MerkleTreeCertificateValidator.validateCertificate(cert, matching));
 
-        // Mismatching authority info: sha384 logHash but the test runs SHA-256.
-        final MTCCertificationAuthority mismatching = new MTCCertificationAuthority(
-            new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha384),
-            new AlgorithmIdentifier(MTCObjectIdentifiers.id_alg_mtcProof),
-            BigIntegers.ZERO, MTCCertificationAuthority.MAX_SERIAL);
-        final MerkleTreeCertificateValidator.ValidationParams strict =
-            new MerkleTreeCertificateValidator.ValidationParams(
-                cosigners,
-                Collections.<MerkleTreeCertificateValidator.TrustedSubtree>emptyList(),
-                Collections.<MerkleTreeCertificateValidator.RevokedRange>emptyList(),
-                1,
-                hashFunc,
-                mismatching);
-        testException("does not match CA logHash", "SecurityException", new TestExceptionOperation()
+        // The structure round-trips as a three-element SEQUENCE.
+        MTCCertificationAuthority decoded = MTCCertificationAuthority.getInstance(matchingAuthority.getEncoded());
+        isTrue("sigAlg round trip", MTCObjectIdentifiers.id_alg_mtcProof.equals(decoded.getSigAlg().getAlgorithm()));
+        isTrue("minSerial round trip", MTCCertificationAuthority.MIN_SERIAL.equals(decoded.getMinSerial()));
+        isTrue("maxSerial round trip", MTCCertificationAuthority.MAX_SERIAL.equals(decoded.getMaxSerial()));
+        isTrue("three elements", ASN1Sequence.getInstance(matchingAuthority.getEncoded()).size() == 3);
+
+        // The draft-05 shape, with a leading logHash AlgorithmIdentifier, is rejected.
+        final ASN1EncodableVector legacy = new ASN1EncodableVector();
+        legacy.add(new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha256));
+        legacy.add(new AlgorithmIdentifier(MTCObjectIdentifiers.id_alg_mtcProof));
+        legacy.add(new ASN1Integer(MTCCertificationAuthority.MIN_SERIAL));
+        legacy.add(new ASN1Integer(MTCCertificationAuthority.MAX_SERIAL));
+        testException("SEQUENCE of 3 elements", "IllegalArgumentException", new TestExceptionOperation()
         {
             public void operation()
                 throws Exception
             {
-                MerkleTreeCertificateValidator.validateCertificate(cert, strict);
+                MTCCertificationAuthority.getInstance(new DERSequence(legacy));
             }
         });
+
+        // Serials below mtcMinSerial (2^48) are outside the type's range.
+        testException("minSerial out of range", "IllegalArgumentException", new TestExceptionOperation()
+        {
+            public void operation()
+                throws Exception
+            {
+                new MTCCertificationAuthority(
+                    new AlgorithmIdentifier(MTCObjectIdentifiers.id_alg_mtcProof),
+                    BigIntegers.ZERO, MTCCertificationAuthority.MAX_SERIAL);
+            }
+        });
+    }
+
+    /**
+     * The draft-05 class names survive as deprecated subclasses of the draft-07
+     * ones, so code written against them still compiles, interoperates with the
+     * new names, and produces identical encodings.
+     */
+    @SuppressWarnings("deprecation")
+    public void testDeprecatedNames()
+        throws Exception
+    {
+        byte[] cosignerId = binaryTrustAnchorID("32473.4");
+        byte[] sigBytes = new byte[]{1, 2, 3};
+        MTCSignature oldSig = new MTCSignature(cosignerId, sigBytes);
+        isTrue("MTCSignature is an MTCCosignature", oldSig instanceof MTCCosignature);
+        List<MTCSignature> oldSigs = new ArrayList<MTCSignature>();
+        oldSigs.add(oldSig);
+        byte[] leaf = hashFunc.hashLeaf("x".getBytes());
+        org.bouncycastle.cert.plants.MTCProof viaOld = new org.bouncycastle.cert.plants.MTCProof(0L, 2L, leaf, oldSigs);
+        org.bouncycastle.cert.plants.MTCProof viaNew = new org.bouncycastle.cert.plants.MTCProof(0L, 2L, leaf,
+            Collections.singletonList(new MTCCosignature(cosignerId, sigBytes)));
+        isTrue("MTCProof encodes identically from either name", areEqual(viaOld.encode(), viaNew.encode()));
+        isTrue("getSignatures returns the new type", viaOld.getSignatures().get(0) instanceof MTCCosignature);
+
+        MerkleTreeCertEntryExtension oldExt = new MerkleTreeCertEntryExtension(7, new byte[]{9});
+        isTrue("extension is an MTCLogEntryExtension", oldExt instanceof MTCLogEntryExtension);
+        List<MerkleTreeCertEntryExtension> oldExts = new ArrayList<MerkleTreeCertEntryExtension>();
+        oldExts.add(oldExt);
+        isEquals(MTCLogEntryType.TBS_CERT_ENTRY, MerkleTreeCertEntryType.TBS_CERT_ENTRY);
+        MerkleTreeCertEntry oldEntry = new MerkleTreeCertEntry(oldExts, MerkleTreeCertEntryType.NULL_ENTRY, new byte[0]);
+        MTCLogEntry newEntry = new MTCLogEntry(
+            Collections.singletonList(new MTCLogEntryExtension(7, new byte[]{9})), MTCLogEntryType.NULL_ENTRY, new byte[0]);
+        isTrue("entry is an MTCLogEntry", oldEntry instanceof MTCLogEntry);
+        isTrue("log entry encodes identically from either name", areEqual(oldEntry.encode(), newEntry.encode()));
+        isTrue("log entry reparses through the old name",
+            areEqual(new MerkleTreeCertEntry(newEntry.encode()).encode(), newEntry.encode()));
+
+        byte[] logId = binaryLogId(LOG_TAID_STRING, 1);
+        isTrue("cosigned subtree encodes identically from either name", areEqual(
+            MTCCosignedMessage.encode(logId, 0L, 2L, leaf, cosignerId),
+            MTCCosignedSubtree.encode(logId, 0L, 2L, leaf, cosignerId)));
+    }
+
+    /**
+     * Section 6.2 (draft-07): a CA MAY include GREASE cosignatures, an unused
+     * cosigner ID with an arbitrary byte string as the signature, and
+     * Section 7.2 step 12 has the relying party ignore cosigners it does not
+     * recognise. A proof carrying GREASE entries on either side of the real
+     * cosignature, in canonical order, must validate exactly as without them,
+     * and GREASE alone must not satisfy the cosigner requirement.
+     */
+    public void testGreaseCosignaturesIgnored()
+        throws Exception
+    {
+        final long logNumber = 1;
+        final long index = 42;
+        final long serial = (logNumber << 48) | index;
+
+        TBSCertificateLogEntry tbsEntry = createDummyTBSCertificateLogEntry();
+        SubjectPublicKeyInfo spki = SubjectPublicKeyInfoFactory.createSubjectPublicKeyInfo(ecdsaKeyPair.getPublic());
+        AlgorithmIdentifier sigAlg = new AlgorithmIdentifier(MTCObjectIdentifiers.id_alg_mtcProof);
+        TBSCertificate tbs = buildTBSCertificate(tbsEntry, serial, sigAlg, spki);
+        X509CertificateHolder dummyHolder = new X509CertificateHolder(
+            new DERSequence(new ASN1Encodable[]{tbs, sigAlg, new DERBitString(new byte[0])}).getEncoded());
+        byte[] entryHash = MerkleTreeCertificateValidator.computeEntryHash(dummyHolder, hashFunc);
+        byte[] siblingHash = hashFunc.hashLeaf("leaf43".getBytes());
+        byte[] subtreeHash = hashFunc.hashNode(entryHash, siblingHash);
+
+        byte[] cosignedLogId = binaryLogId(LOG_TAID_STRING, logNumber);
+        byte[] cosignerId = binaryTrustAnchorID("32473.4");
+        byte[] signedData = buildSignatureInput(cosignedLogId, 42, 44, subtreeHash, cosignerId);
+        Ed25519Signer signer = new Ed25519Signer();
+        signer.init(true, ed25519KeyPair.getPrivate());
+        signer.update(signedData, 0, signedData.length);
+        byte[] signature = signer.generateSignature();
+
+        // GREASE IDs that sort before (shorter) and after (longer) the real one.
+        byte[] greaseShort = binaryTrustAnchorID("32473");
+        byte[] greaseLong = binaryTrustAnchorID("32473.4.99");
+        byte[] junk = new byte[37];
+        new SecureRandom().nextBytes(junk);
+        List<MTCCosignature> sigs = new ArrayList<MTCCosignature>();
+        sigs.add(new MTCCosignature(greaseShort, junk));
+        sigs.add(new MTCCosignature(cosignerId, signature));
+        sigs.add(new MTCCosignature(greaseLong, new byte[0]));
+        org.bouncycastle.cert.plants.MTCProof proof = new org.bouncycastle.cert.plants.MTCProof(
+            42L, 44L, siblingHash, sigs);
+        org.bouncycastle.cert.plants.MTCProof reparsed = new org.bouncycastle.cert.plants.MTCProof(proof.encode());
+        isEquals(3, reparsed.getSignatures().size());
+        X509CertificateHolder cert = new X509CertificateHolder(
+            new DERSequence(new ASN1Encodable[]{tbs, sigAlg, new DERBitString(proof.encode())}).getEncoded());
+
+        BcMTCCosignerVerifierProvider cosigners = new BcMTCCosignerVerifierProvider.Builder()
+            .addCosigner(cosignerId, ed25519KeyPair.getPublic())
+            .build();
+        MerkleTreeCertificateValidator.ValidationParams params =
+            new MerkleTreeCertificateValidator.ValidationParams(cosigners, hashFunc,
+                Collections.<MerkleTreeCertificateValidator.TrustedSubtree>emptyList(),
+                Collections.<MerkleTreeCertificateValidator.RevokedRange>emptyList(), 1);
+        isTrue("GREASE cosignatures are ignored", MerkleTreeCertificateValidator.validateCertificate(cert, params));
+
+        // GREASE alone does not meet the requirement for one valid cosignature.
+        List<MTCCosignature> greaseOnly = new ArrayList<MTCCosignature>();
+        greaseOnly.add(new MTCCosignature(greaseShort, junk));
+        greaseOnly.add(new MTCCosignature(greaseLong, new byte[0]));
+        org.bouncycastle.cert.plants.MTCProof greaseProof = new org.bouncycastle.cert.plants.MTCProof(
+            42L, 44L, siblingHash, greaseOnly);
+        final X509CertificateHolder greaseCert = new X509CertificateHolder(
+            new DERSequence(new ASN1Encodable[]{tbs, sigAlg, new DERBitString(greaseProof.encode())}).getEncoded());
+        final MerkleTreeCertificateValidator.ValidationParams greaseParams = params;
+        testException("cosign", "SecurityException", new TestExceptionOperation()
+        {
+            public void operation()
+                throws Exception
+            {
+                MerkleTreeCertificateValidator.validateCertificate(greaseCert, greaseParams);
+            }
+        });
+    }
+
+    /**
+     * Section 7.3: the relying party's cosigner policy is a quorum over named
+     * cosigners and the issuing CA, evaluated over the cosignatures that verify.
+     */
+    public void testCosignerRequirements()
+        throws Exception
+    {
+        final long logNumber = 1;
+        final long index = 42;
+        final long serial = (logNumber << 48) | index;
+
+        // The issuer is LOG_TAID_STRING, so the CA cosigner ID is that CA ID.
+        byte[] caId = binaryTrustAnchorID(LOG_TAID_STRING);
+        byte[] witnessA = binaryTrustAnchorID("32473.3.1");
+        byte[] witnessB = binaryTrustAnchorID("32473.3.2");
+        byte[] witnessC = binaryTrustAnchorID("32473.3.3");
+        byte[][] ids = new byte[][]{caId, witnessA, witnessB, witnessC};
+        AsymmetricCipherKeyPair[] keys = new AsymmetricCipherKeyPair[ids.length];
+        for (int i = 0; i != keys.length; i++)
+        {
+            Ed25519PrivateKeyParameters priv = new Ed25519PrivateKeyParameters(new SecureRandom());
+            keys[i] = new AsymmetricCipherKeyPair(priv.generatePublicKey(), priv);
+        }
+
+        TBSCertificateLogEntry tbsEntry = createDummyTBSCertificateLogEntry();
+        SubjectPublicKeyInfo spki = SubjectPublicKeyInfoFactory.createSubjectPublicKeyInfo(ecdsaKeyPair.getPublic());
+        AlgorithmIdentifier sigAlg = new AlgorithmIdentifier(MTCObjectIdentifiers.id_alg_mtcProof);
+        TBSCertificate tbs = buildTBSCertificate(tbsEntry, serial, sigAlg, spki);
+        X509CertificateHolder dummyHolder = new X509CertificateHolder(
+            new DERSequence(new ASN1Encodable[]{tbs, sigAlg, new DERBitString(new byte[0])}).getEncoded());
+        byte[] entryHash = MerkleTreeCertificateValidator.computeEntryHash(dummyHolder, hashFunc);
+        byte[] siblingHash = hashFunc.hashLeaf("leaf43".getBytes());
+        byte[] subtreeHash = hashFunc.hashNode(entryHash, siblingHash);
+        byte[] cosignedLogId = binaryLogId(LOG_TAID_STRING, logNumber);
+
+        BcMTCCosignerVerifierProvider.Builder providerBuilder = new BcMTCCosignerVerifierProvider.Builder();
+        for (int i = 0; i != ids.length; i++)
+        {
+            providerBuilder.addCosigner(ids[i], keys[i].getPublic());
+        }
+        BcMTCCosignerVerifierProvider cosigners = providerBuilder.build();
+
+        // Certificates cosigned by each subset of {CA, A, B, C}, as a bit mask over ids.
+        X509CertificateHolder[] certs = new X509CertificateHolder[1 << ids.length];
+        for (int mask = 0; mask != certs.length; mask++)
+        {
+            List<MTCCosignature> sigs = new ArrayList<MTCCosignature>();
+            for (int i = 0; i != ids.length; i++)
+            {
+                if ((mask & (1 << i)) != 0)
+                {
+                    byte[] signedData = buildSignatureInput(cosignedLogId, 42, 44, subtreeHash, ids[i]);
+                    Ed25519Signer signer = new Ed25519Signer();
+                    signer.init(true, keys[i].getPrivate());
+                    signer.update(signedData, 0, signedData.length);
+                    sigs.add(new MTCCosignature(ids[i], signer.generateSignature()));
+                }
+            }
+            org.bouncycastle.cert.plants.MTCProof proof = new org.bouncycastle.cert.plants.MTCProof(
+                42L, 44L, siblingHash, sigs);
+            certs[mask] = new X509CertificateHolder(
+                new DERSequence(new ASN1Encodable[]{tbs, sigAlg, new DERBitString(proof.encode())}).getEncoded());
+        }
+        final int CA = 1, A = 2, B = 4, C = 8;
+
+        MerkleTreeCertificateValidator.ValidationParams base =
+            new MerkleTreeCertificateValidator.ValidationParams(cosigners, hashFunc, 1, null);
+        isTrue("no requirements by default", base.getCosignerRequirements().isEmpty());
+
+        // Requiring the issuing CA: the CA cosignature decides, the count does not.
+        MerkleTreeCertificateValidator.ValidationParams caRequired =
+            base.requireCosigners(CosignerRequirement.issuingCA());
+        isTrue("requireCosigners leaves the original untouched", base.getCosignerRequirements().isEmpty());
+        isEquals(1, caRequired.getCosignerRequirements().size());
+        isTrue("CA alone", MerkleTreeCertificateValidator.validateCertificate(certs[CA], caRequired));
+        isTrue("CA with witnesses", MerkleTreeCertificateValidator.validateCertificate(certs[CA | A | B], caRequired));
+        expectRejected(certs[A | B | C], caRequired, "Cosigner requirement not satisfied: CA");
+
+        // The Section 7.3 shape: the CA plus two of three independent witnesses.
+        MerkleTreeCertificateValidator.ValidationParams twoWitnesses = base.requireCosigners(
+            CosignerRequirement.allOf(
+                CosignerRequirement.issuingCA(),
+                CosignerRequirement.atLeast(2,
+                    CosignerRequirement.cosigner(witnessA),
+                    CosignerRequirement.cosigner(witnessB),
+                    CosignerRequirement.cosigner(witnessC))));
+        isTrue("CA + A + B", MerkleTreeCertificateValidator.validateCertificate(certs[CA | A | B], twoWitnesses));
+        isTrue("CA + B + C", MerkleTreeCertificateValidator.validateCertificate(certs[CA | B | C], twoWitnesses));
+        isTrue("everyone", MerkleTreeCertificateValidator.validateCertificate(certs[CA | A | B | C], twoWitnesses));
+        expectRejected(certs[CA | A], twoWitnesses,
+            "Cosigner requirement not satisfied: allOf(CA, atLeast(2: 32473.3.1, 32473.3.2, 32473.3.3))");
+        expectRejected(certs[A | B | C], twoWitnesses, "Cosigner requirement not satisfied");
+        expectRejected(certs[0], twoWitnesses, "Insufficient valid cosignatures: 0 < 1");
+
+        // Several requirements all apply; anyOf is a threshold of one.
+        MerkleTreeCertificateValidator.ValidationParams stacked = caRequired
+            .requireCosigners(CosignerRequirement.anyOf(
+                CosignerRequirement.cosigner(witnessA), CosignerRequirement.cosigner(witnessC)))
+            .requireCosigners(CosignerRequirement.cosigner(witnessB));
+        isEquals(3, stacked.getCosignerRequirements().size());
+        isTrue("CA + A + B", MerkleTreeCertificateValidator.validateCertificate(certs[CA | A | B], stacked));
+        isTrue("CA + B + C", MerkleTreeCertificateValidator.validateCertificate(certs[CA | B | C], stacked));
+        expectRejected(certs[CA | A | C], stacked, "Cosigner requirement not satisfied: 32473.3.2");
+        expectRejected(certs[CA | B], stacked, "Cosigner requirement not satisfied: anyOf(32473.3.1, 32473.3.3)");
+
+        // A cosigner the provider does not know never satisfies a requirement, even if it cosigned.
+        MerkleTreeCertificateValidator.ValidationParams unknownRequired =
+            new MerkleTreeCertificateValidator.ValidationParams(
+                BcMTCCosignerVerifierProvider.singleCosigner(caId, keys[0].getPublic()), hashFunc, 1, null)
+                .requireCosigners(CosignerRequirement.cosigner(witnessA));
+        expectRejected(certs[CA | A], unknownRequired, "Cosigner requirement not satisfied: 32473.3.1");
+
+        // A cosignature that fails to verify does not count towards a requirement.
+        BcMTCCosignerVerifierProvider wrongKeyForA = new BcMTCCosignerVerifierProvider.Builder()
+            .addCosigner(caId, keys[0].getPublic())
+            .addCosigner(witnessA, keys[2].getPublic())
+            .build();
+        MerkleTreeCertificateValidator.ValidationParams badA =
+            new MerkleTreeCertificateValidator.ValidationParams(wrongKeyForA, hashFunc, 1, null)
+                .requireCosigners(CosignerRequirement.cosigner(witnessA));
+        expectRejected(certs[CA | A], badA, "Cosigner requirement not satisfied: 32473.3.1");
+
+        // The count floor and the requirements are both enforced.
+        MerkleTreeCertificateValidator.ValidationParams floorAndCa =
+            new MerkleTreeCertificateValidator.ValidationParams(cosigners, hashFunc, 3, null)
+                .requireCosigners(CosignerRequirement.issuingCA());
+        isTrue("CA + A + B meets both", MerkleTreeCertificateValidator.validateCertificate(certs[CA | A | B], floorAndCa));
+        expectRejected(certs[CA | A], floorAndCa, "Insufficient valid cosignatures: 2 < 3");
+        expectRejected(certs[A | B | C], floorAndCa, "Cosigner requirement not satisfied: CA");
+
+        // A trusted subtree waives the cosigner policy (Section 7.2 step 11).
+        List<MerkleTreeCertificateValidator.TrustedSubtree> trusted =
+            new ArrayList<MerkleTreeCertificateValidator.TrustedSubtree>();
+        trusted.add(new MerkleTreeCertificateValidator.TrustedSubtree(logNumber, 42, 44, subtreeHash));
+        MerkleTreeCertificateValidator.ValidationParams trustedParams =
+            new MerkleTreeCertificateValidator.ValidationParams(cosigners, trusted,
+                Collections.<MerkleTreeCertificateValidator.RevokedRange>emptyList(), 2, hashFunc, null)
+                .requireCosigners(CosignerRequirement.issuingCA());
+        isTrue("trusted subtree accepts an uncosigned certificate",
+            MerkleTreeCertificateValidator.validateCertificate(certs[0], trustedParams));
+
+        // CosignerRequirement itself.
+        isEquals("CA", CosignerRequirement.issuingCA().toString());
+        isEquals("32473.3.1", CosignerRequirement.cosigner(witnessA).toString());
+        isTrue("cosigner id is copied", Arrays.equals(witnessA, CosignerRequirement.cosigner(witnessA).getCosignerId()));
+        CosignerRequirement quorum = CosignerRequirement.atLeast(2,
+            CosignerRequirement.cosigner(witnessA), CosignerRequirement.cosigner(witnessB), CosignerRequirement.issuingCA());
+        isEquals(2, quorum.getThreshold());
+        isEquals(3, quorum.getMembers().size());
+        isEquals("atLeast(2: 32473.3.1, 32473.3.2, CA)", quorum.toString());
+        isEquals("allOf(32473.3.1, 32473.3.2)", CosignerRequirement.allOf(
+            CosignerRequirement.cosigner(witnessA), CosignerRequirement.cosigner(witnessB)).toString());
+        List<byte[]> verified = new ArrayList<byte[]>();
+        verified.add(witnessA);
+        isTrue("one of two", !quorum.isSatisfiedBy(verified, caId));
+        verified.add(caId);
+        isTrue("two of three", quorum.isSatisfiedBy(verified, caId));
+        isTrue("CA leaf needs a CA id", !CosignerRequirement.issuingCA().isSatisfiedBy(verified, null));
+        isTrue("CA leaf", CosignerRequirement.issuingCA().isSatisfiedBy(verified, caId));
+        isTrue("single-member allOf", CosignerRequirement.allOf(CosignerRequirement.issuingCA()).isSatisfiedBy(verified, caId));
+        expectIllegalArgument(new TestExceptionOperation()
+        {
+            public void operation()
+            {
+                CosignerRequirement.atLeast(0, CosignerRequirement.issuingCA());
+            }
+        });
+        expectIllegalArgument(new TestExceptionOperation()
+        {
+            public void operation()
+            {
+                CosignerRequirement.atLeast(2, CosignerRequirement.issuingCA());
+            }
+        });
+        expectIllegalArgument(new TestExceptionOperation()
+        {
+            public void operation()
+            {
+                CosignerRequirement.anyOf();
+            }
+        });
+        expectIllegalArgument(new TestExceptionOperation()
+        {
+            public void operation()
+            {
+                CosignerRequirement.cosigner(new byte[0]);
+            }
+        });
+        expectIllegalArgument(new TestExceptionOperation()
+        {
+            public void operation()
+            {
+                CosignerRequirement.anyOf(CosignerRequirement.issuingCA(), null);
+            }
+        });
+    }
+
+    private void expectRejected(X509CertificateHolder cert, MerkleTreeCertificateValidator.ValidationParams params,
+        String messagePrefix)
+        throws Exception
+    {
+        try
+        {
+            MerkleTreeCertificateValidator.validateCertificate(cert, params);
+            fail("expected rejection: " + messagePrefix);
+        }
+        catch (SecurityException e)
+        {
+            isTrue("unexpected message: " + e.getMessage(), e.getMessage().startsWith(messagePrefix));
+        }
+    }
+
+    private void expectIllegalArgument(TestExceptionOperation op)
+        throws Exception
+    {
+        testException(null, "IllegalArgumentException", op);
     }
 
     /**
@@ -1596,7 +2149,7 @@ public class MerkleTreeCertificatesTest
 
         // The MTCProof has [10, 11) — a single-leaf subtree, so no inclusion siblings.
         org.bouncycastle.cert.plants.MTCProof proof = new org.bouncycastle.cert.plants.MTCProof(
-            10L, 11L, new byte[0], Collections.<MTCSignature>emptyList());
+            10L, 11L, new byte[0], Collections.<MTCCosignature>emptyList());
         DERBitString signatureValue = new DERBitString(proof.encode());
         final X509CertificateHolder cert = new X509CertificateHolder(
             new DERSequence(new ASN1Encodable[]{tbs, sigAlg, signatureValue}).getEncoded());
@@ -1605,7 +2158,6 @@ public class MerkleTreeCertificatesTest
 
         // minSerial above the cert's serial — must be rejected.
         final MTCCertificationAuthority strictMinSerial = new MTCCertificationAuthority(
-            new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha256),
             new AlgorithmIdentifier(MTCObjectIdentifiers.id_alg_mtcProof),
             serial.add(BigIntegers.ONE), MTCCertificationAuthority.MAX_SERIAL);
         final MerkleTreeCertificateValidator.ValidationParams tooHigh =
@@ -1627,9 +2179,8 @@ public class MerkleTreeCertificatesTest
 
         // maxSerial below the cert's serial — must be rejected.
         final MTCCertificationAuthority strictMaxSerial = new MTCCertificationAuthority(
-            new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha256),
             new AlgorithmIdentifier(MTCObjectIdentifiers.id_alg_mtcProof),
-            BigIntegers.ZERO, serial.subtract(BigIntegers.ONE));
+            MTCCertificationAuthority.MIN_SERIAL, serial.subtract(BigIntegers.ONE));
         final MerkleTreeCertificateValidator.ValidationParams tooLow =
             new MerkleTreeCertificateValidator.ValidationParams(
                 cosigners,
@@ -1655,9 +2206,8 @@ public class MerkleTreeCertificatesTest
         // same throw-it-away cosignature policy: 0 cosignatures required and
         // the subtree is single-leaf so the inclusion-proof step succeeds.)
         MTCCertificationAuthority openMinSerial = new MTCCertificationAuthority(
-            new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha256),
             new AlgorithmIdentifier(MTCObjectIdentifiers.id_alg_mtcProof),
-            BigIntegers.ZERO, MTCCertificationAuthority.MAX_SERIAL);
+            MTCCertificationAuthority.MIN_SERIAL, MTCCertificationAuthority.MAX_SERIAL);
         MerkleTreeCertificateValidator.ValidationParams permissive =
             new MerkleTreeCertificateValidator.ValidationParams(
                 cosigners,
@@ -1671,8 +2221,8 @@ public class MerkleTreeCertificatesTest
     }
 
     /**
-     * MTCSignatureAlgorithm constants must match the on-wire algorithm
-     * identifiers in Section 5.3.2. A typo here silently breaks cosignature
+     * MTCSignatureAlgorithm constants are BC's own names (the draft fixes no
+     * algorithm list) and must stay as published. A typo here silently breaks cosignature
      * dispatch in both Bc and Jca verifiers.
      */
     public void testSignatureAlgorithmConstants()
@@ -1695,7 +2245,7 @@ public class MerkleTreeCertificatesTest
     }
 
     /**
-     * MerkleTreeCertEntry should round-trip through encode/parse, and the
+     * MTCLogEntry should round-trip through encode/parse, and the
      * tbs_cert_entry body must decode into the same TBSCertificateLogEntry the
      * encoder started from.
      */
@@ -1721,10 +2271,10 @@ public class MerkleTreeCertificatesTest
         System.arraycopy(tbsDer, contentOff, tbsBody, 0, tbsBody.length);
 
         // Empty extensions, type = tbs_cert_entry.
-        org.bouncycastle.cert.plants.MerkleTreeCertEntry entry =
-            new org.bouncycastle.cert.plants.MerkleTreeCertEntry(
-                Collections.<MerkleTreeCertEntryExtension>emptyList(),
-                org.bouncycastle.cert.plants.MerkleTreeCertEntryType.TBS_CERT_ENTRY,
+        org.bouncycastle.cert.plants.MTCLogEntry entry =
+            new org.bouncycastle.cert.plants.MTCLogEntry(
+                Collections.<MTCLogEntryExtension>emptyList(),
+                org.bouncycastle.cert.plants.MTCLogEntryType.TBS_CERT_ENTRY,
                 tbsBody);
 
         byte[] encoded = entry.encode();
@@ -1732,10 +2282,10 @@ public class MerkleTreeCertificatesTest
         isTrue("entry encoding starts with empty extensions + tbs_cert_entry type",
             encoded[0] == 0 && encoded[1] == 0 && encoded[2] == 0 && encoded[3] == 1);
 
-        org.bouncycastle.cert.plants.MerkleTreeCertEntry parsed =
-            new org.bouncycastle.cert.plants.MerkleTreeCertEntry(encoded);
+        org.bouncycastle.cert.plants.MTCLogEntry parsed =
+            new org.bouncycastle.cert.plants.MTCLogEntry(encoded);
         isTrue("type round-trips",
-            parsed.getType() == org.bouncycastle.cert.plants.MerkleTreeCertEntryType.TBS_CERT_ENTRY);
+            parsed.getType() == org.bouncycastle.cert.plants.MTCLogEntryType.TBS_CERT_ENTRY);
         isTrue("extensions round-trip empty", parsed.getExtensions().isEmpty());
         isTrue("body round-trips", Arrays.equals(tbsBody, parsed.getBody()));
 
@@ -1743,6 +2293,106 @@ public class MerkleTreeCertificatesTest
         TBSCertificateLogEntry decoded = parsed.getTbsCertEntry();
         isTrue("TBSCertificateLogEntry round-trips through SEQUENCE wrapping",
             Arrays.equals(original.getEncoded(ASN1Encoding.DER), decoded.getEncoded(ASN1Encoding.DER)));
+    }
+
+    /**
+     * The CA logs an {@code MTCLogEntry} built from a {@code TBSCertificateLogEntry}
+     * (Section 5.2.1) and the relying party recomputes the entry from the
+     * TBSCertificate (Section 7.2 steps 7 to 9); the two leaf hashes must be the
+     * same bytes, or no certificate would ever verify. The TBSCertificate here
+     * carries every optional field - explicit v3 version, both unique IDs and
+     * extensions - so the tagged-field handling on both sides is covered, with
+     * an empty and a non-empty log-entry extensions list. The log entry is also
+     * taken back to a TBSCertificate through the landmark builder (Section 6.2
+     * requires the copied fields to be equal) and re-read through the
+     * {@code MTCLogEntry} parser.
+     */
+    public void testEntryHashMatchesLogEntryEncoding()
+        throws Exception
+    {
+        SubjectPublicKeyInfo spki = SubjectPublicKeyInfoFactory.createSubjectPublicKeyInfo(ecdsaKeyPair.getPublic());
+        byte[] spkiHash = hashFunc.hashRaw(spki.getEncoded(ASN1Encoding.DER));
+        AlgorithmIdentifier sigAlg = new AlgorithmIdentifier(MTCObjectIdentifiers.id_alg_mtcProof);
+        long now = System.currentTimeMillis();
+
+        V3TBSCertificateGenerator tbsGen = new V3TBSCertificateGenerator();
+        tbsGen.setSerialNumber(new ASN1Integer(TrustAnchorIDs.certSerial(1, 42)));
+        tbsGen.setSignature(sigAlg);
+        tbsGen.setIssuer(TrustAnchorIDs.issuerName(LOG_TAID_STRING));
+        tbsGen.setStartDate(new Time(new Date(now)));
+        tbsGen.setEndDate(new Time(new Date(now + 86400000L)));
+        tbsGen.setSubject(new X500Name("CN=mtc-test-ee"));
+        tbsGen.setSubjectPublicKeyInfo(spki);
+        tbsGen.setIssuerUniqueID(new DERBitString(new byte[]{1, 2, 3}));
+        tbsGen.setSubjectUniqueID(new DERBitString(new byte[]{4, 5}));
+        ExtensionsGenerator extGen = new ExtensionsGenerator();
+        extGen.addExtension(Extension.basicConstraints, true, new BasicConstraints(false));
+        extGen.addExtension(Extension.subjectAlternativeName, false,
+            new GeneralNames(new GeneralName(GeneralName.dNSName, "example.com")));
+        tbsGen.setExtensions(extGen.generate());
+        TBSCertificate tbs = tbsGen.generateTBSCertificate();
+
+        TBSCertificateLogEntry logEntry = new TBSCertificateLogEntry(tbs, spkiHash);
+        isTrue("log entry keeps the unique IDs and extensions",
+            logEntry.getIssuerUniqueID() != null && logEntry.getSubjectUniqueID() != null
+                && logEntry.getExtensions() != null);
+        byte[] entryBody = derContents(logEntry.getEncoded(ASN1Encoding.DER));
+
+        List<List<MTCLogEntryExtension>> extensionLists = new ArrayList<List<MTCLogEntryExtension>>();
+        extensionLists.add(Collections.<MTCLogEntryExtension>emptyList());
+        List<MTCLogEntryExtension> two = new ArrayList<MTCLogEntryExtension>();
+        two.add(new MTCLogEntryExtension(3, new byte[]{(byte)0xAA}));
+        two.add(new MTCLogEntryExtension(0xF000, new byte[0]));
+        extensionLists.add(two);
+
+        for (List<MTCLogEntryExtension> exts : extensionLists)
+        {
+            String name = exts.size() + " log-entry extension(s)";
+            org.bouncycastle.cert.plants.MTCProof proof = new org.bouncycastle.cert.plants.MTCProof(
+                exts, 42L, 43L, new byte[0], Collections.<MTCCosignature>emptyList());
+
+            // CA side: MTH({entry}) over the encoded MTCLogEntry.
+            MTCLogEntry entry = new MTCLogEntry(exts, MTCLogEntryType.TBS_CERT_ENTRY, entryBody);
+            byte[] caSide = hashFunc.hashLeaf(entry.encode());
+
+            // Relying party side: from the TBSCertificate, and from the certificate carrying the proof.
+            byte[] fromTbs = MerkleTreeCertificateValidator.computeEntryHash(tbs, proof.getExtensionsWire(), hashFunc);
+            isTrue(name + ": entry hash from the TBSCertificate equals the log entry hash", areEqual(caSide, fromTbs));
+            X509CertificateHolder cert = new X509CertificateHolder(
+                new DERSequence(new ASN1Encodable[]{tbs, sigAlg, new DERBitString(proof.encode())}).getEncoded());
+            isTrue(name + ": entry hash from the certificate equals the log entry hash",
+                areEqual(caSide, MerkleTreeCertificateValidator.computeEntryHash(cert, proof.getExtensionsWire(), hashFunc)));
+
+            // The log entry re-read through the wire parser is the original structure.
+            TBSCertificateLogEntry reparsed = new MTCLogEntry(entry.encode()).getTbsCertEntry();
+            isTrue(name + ": log entry round-trips through MTCLogEntry",
+                areEqual(logEntry.getEncoded(ASN1Encoding.DER), reparsed.getEncoded(ASN1Encoding.DER)));
+        }
+
+        // The landmark builder reconstructs the TBSCertificate from the log entry, unique IDs
+        // and extensions included, so its certificate hashes to the same entry.
+        X509CertificateHolder rebuilt = org.bouncycastle.cert.plants.LandmarkCertificateManager.buildLandmarkCertificate(
+            1, 42, logEntry, spki, new MerkleTreePrimitives.SubtreeInfo(42, 43), Collections.<byte[]>emptyList(), hashFunc);
+        isTrue("landmark builder reproduces the TBSCertificate", areEqual(
+            tbs.getEncoded(ASN1Encoding.DER),
+            rebuilt.toASN1Structure().getTBSCertificate().getEncoded(ASN1Encoding.DER)));
+
+        // A log entry hashing a different subject key is a different entry.
+        TBSCertificateLogEntry otherKey = new TBSCertificateLogEntry(tbs, hashFunc.hashRaw(Strings.toByteArray("other key")));
+        byte[] otherKeyHash = hashFunc.hashLeaf(new MTCLogEntry(Collections.<MTCLogEntryExtension>emptyList(),
+            MTCLogEntryType.TBS_CERT_ENTRY, derContents(otherKey.getEncoded(ASN1Encoding.DER))).encode());
+        isTrue("a different subjectPublicKeyInfoHash gives a different entry hash",
+            !areEqual(otherKeyHash, MerkleTreeCertificateValidator.computeEntryHash(tbs, hashFunc)));
+    }
+
+    /** The contents octets of a DER SEQUENCE, i.e. the encoding without its identifier and length octets. */
+    private static byte[] derContents(byte[] der)
+    {
+        int lenByte = der[1] & 0xFF;
+        int contentOff = (lenByte & 0x80) == 0 ? 2 : 2 + (lenByte & 0x7F);
+        byte[] contents = new byte[der.length - contentOff];
+        System.arraycopy(der, contentOff, contents, 0, contents.length);
+        return contents;
     }
 
     /**
@@ -1897,13 +2547,9 @@ public class MerkleTreeCertificatesTest
     private TBSCertificateLogEntry createDummyTBSCertificateLogEntry()
         throws IOException
     {
-        // Section 5.2 (initial experimentation): the issuer name has a single
-        // RDN with attribute type id_rdna_trustAnchorID and a UTF8String value
-        // containing the dotted-decimal trust anchor ID.
-        AttributeTypeAndValue attr = new AttributeTypeAndValue(
-            MTCObjectIdentifiers.id_rdna_trustAnchorID,
-            new DERUTF8String(LOG_TAID_STRING));
-        X500Name issuer = new X500Name(new RDN[]{new RDN(attr)});
+        // Section 5.1: the issuer name has a single RDN with attribute type
+        // id-rdna-trustAnchorID and a RELATIVE-OID value carrying the CA ID.
+        X500Name issuer = TrustAnchorIDs.issuerName(LOG_TAID_STRING);
 
         Time notBefore = new Time(new Date());
         Time notAfter = new Time(new Date(System.currentTimeMillis() + 86400000L));
@@ -1962,10 +2608,14 @@ public class MerkleTreeCertificatesTest
         testMTCProofExtensionsOrdering();
         testEntryHashHonoursExtensionsWire();
         testMerkleTreeCertEntryTypeConstants();
-        testValidatorEnforcesLogHash();
+        testAuthorityInfoWithoutLogHash();
+        testGreaseCosignaturesIgnored();
+        testCosignerRequirements();
+        testDeprecatedNames();
         testValidatorEnforcesMinSerial();
         testSignatureAlgorithmConstants();
         testMerkleTreeCertEntryRoundTrip();
+        testEntryHashMatchesLogEntryEncoding();
         testWriteEntryHashInputMatchesComputeEntryHash();
     }
 

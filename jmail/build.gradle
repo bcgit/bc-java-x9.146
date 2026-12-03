@@ -20,6 +20,12 @@ sourceSets {
 
 }
 
+configurations {
+    jakartaModulePath {
+        transitive = false
+    }
+}
+
 dependencies {
     implementation project(':prov')
     implementation project(':util')
@@ -27,6 +33,10 @@ dependencies {
 
     implementation group: 'jakarta.mail', name: 'jakarta.mail-api', version: '2.0.1'
     implementation group: 'jakarta.activation', name: 'jakarta.activation-api', version: '2.0.0'
+    // the same two as modules ("jakarta.mail", "jakarta.activation") for the module-info.java compile,
+    // resolved by coordinate so the path follows a version bump rather than naming a file under libs/.
+    jakartaModulePath group: 'jakarta.mail', name: 'jakarta.mail-api', version: '2.0.1'
+    jakartaModulePath group: 'jakarta.activation', name: 'jakarta.activation-api', version: '2.0.0'
 
     java9Implementation files(sourceSets.main.output.classesDirs) {
         builtBy compileJava
@@ -39,8 +49,13 @@ evaluationDependsOn(":pkix")
 
 task copyTask(type: Copy) {
     duplicatesStrategy = 'include'
-    from '../mail/src/main'
-    from 'src/main'
+    from('../mail/src/main') {
+        // HandlerUtil has no jmail counterpart and nothing in the jmail handlers uses it; the Ant build leaves it out too
+        exclude '**/handlers/HandlerUtil.java'
+    }
+    // a child spec as well, so that it is still copied after the mail tree and its handlers win
+    from('src/main') {
+    }
     into 'build/src/main'
     filter { String line -> (line.contains('javax.mail') ||  line.contains('javax.activation')) ? line.replace('javax.mail', 'jakarta.mail').replace('javax.activation', 'jakarta.activation') : line }
 }
@@ -63,7 +78,7 @@ compileJava9Java {
     def pkix_jar="${project(":pkix").jar.outputs.files.getFiles().getAt(0)}"
 
     options.compilerArgs += [
-            '--module-path', "$prov_jar${File.pathSeparator}$util_jar${File.pathSeparator}$pkix_jar${File.pathSeparator}${rootProject.projectDir}/libs/jakarta.mail-2.0.1.jar${File.pathSeparator}${rootProject.projectDir}/libs/jakarta.activation-api-2.0.0.jar"
+            '--module-path', "$prov_jar${File.pathSeparator}$util_jar${File.pathSeparator}$pkix_jar${File.pathSeparator}${configurations.jakartaModulePath.asPath}"
     ]
     options.sourcepath = files(['build/src/main/java', 'src/main/jdk1.9'])
     options.compilerArgs << '-implicit:none'  // avoid recompiling every baseline class implicitly loaded via sourcepath

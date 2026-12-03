@@ -1,10 +1,11 @@
 package org.bouncycastle.jcajce.provider.asymmetric.sm9;
 
-import java.io.InvalidObjectException;
 import java.io.ObjectStreamException;
 import java.io.Serializable;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
+
+import org.bouncycastle.util.Exceptions;
 
 /**
  * Serialization proxy for the SM9 <b>master</b> key wrappers. It stores only the
@@ -16,6 +17,9 @@ import java.security.spec.X509EncodedKeySpec;
  * User identity keys are not standalone-decodable (their encoding omits the master
  * public key), so they are not serializable; their {@code writeReplace} throws
  * rather than routing through this proxy.
+ * <p>
+ * A deserialization filter sees both this class and the key readResolve returns; see the package
+ * documentation for the allow-list that follows from that.
  */
 class SM9KeyProxy
     implements Serializable
@@ -45,7 +49,7 @@ class SM9KeyProxy
         }
         catch (Exception e)
         {
-            throw new InvalidObjectException("unable to reconstruct SM9 key: " + e.getMessage());
+            throw Exceptions.invalidObjectException("unable to reconstruct SM9 key: " + e.getMessage(), e);
         }
     }
 }

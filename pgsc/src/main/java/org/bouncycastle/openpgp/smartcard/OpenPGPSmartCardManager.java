@@ -4,6 +4,8 @@ import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.api.KeyPassphraseProvider;
 import org.bouncycastle.openpgp.api.OpenPGPKey;
 import org.bouncycastle.openpgp.api.PublicKeyDataDecryptorFactoryProvider;
+import org.bouncycastle.openpgp.operator.PGPContentSignerBuilderProvider;
+import org.bouncycastle.openpgp.api.operator.PGPContentSignerBuilderProviderFactory;
 import org.bouncycastle.openpgp.operator.PublicKeyDataDecryptorFactory;
 import org.bouncycastle.openpgp.smartcard.card.CardException;
 
@@ -24,7 +26,8 @@ import java.util.Set;
  * {@link OpenPGPKey} still has to be added as a decryption key.
  */
 public class OpenPGPSmartCardManager
-    implements PublicKeyDataDecryptorFactoryProvider
+    implements PublicKeyDataDecryptorFactoryProvider,
+        PGPContentSignerBuilderProviderFactory
 {
     private final Set<OpenPGPSmartCardBackend<?>> backends = new LinkedHashSet<OpenPGPSmartCardBackend<?>>();
 
@@ -51,6 +54,25 @@ public class OpenPGPSmartCardManager
     }
 
     /**
+     * Add a {@link OpenPGPSmartCardBackend} at the given index to the manager.
+     *
+     * @param index desired index at which the backend shall be inserted.
+     * @param backend backend
+     * @return this
+     * @throws IndexOutOfBoundsException if the index is out of bounds.
+     */
+    public OpenPGPSmartCardManager addBackend(int index, OpenPGPSmartCardBackend<?> backend)
+    {
+        // Put all registered backends in a list, insert the backend at the given index, clear the original set
+        //  and re-insert all items from the list.
+        List<OpenPGPSmartCardBackend<?>> list = new ArrayList<>(backends);
+        list.add(index, backend);
+        this.backends.clear();
+        this.backends.addAll(list);
+        return this;
+    }
+
+    /**
      * List all available {@link OpenPGPSmartCard smart cards} across all backends.
      *
      * @return list of all smart cards
@@ -70,6 +92,10 @@ public class OpenPGPSmartCardManager
 
     /**
      * Return the smart card with the given serial number.
+     * Note: This method iterates over all registered {@link OpenPGPSmartCardBackend} instances in the order they were
+     * inserted, so if there are multiple backends managing the same smart card, backends with a lower index take
+     * precedence.
+     * If no matching smart card is found, throw a {@link NoSuchElementException}.
      *
      * @param serialNumber device serial number
      * @return matching smart card
@@ -98,14 +124,14 @@ public class OpenPGPSmartCardManager
      * kept and rethrown if no backend can serve the key - so the caller sees the real reason (wrong PIN,
      * card locked, communication failure) rather than a bare "no factory".
      *
-     * @param secretKey secret key the message was encrypted to
-     * @param passphraseProvider callback supplying the device PIN
+     * @param stubbedDecryptionKey secret key the message was encrypted to
+     * @param userPinProvider callback supplying the device PIN
      * @return a decryptor factory, or null if no backend has a matching card
-     * @throws PGPException if every backend that recognised the key failed to produce a factory
+     * @throws PGPException if every backend that recognized the key failed to produce a factory
      */
     public PublicKeyDataDecryptorFactory providePublicKeyDataDecryptorFactory(
-        OpenPGPKey.OpenPGPSecretKey secretKey,
-        KeyPassphraseProvider passphraseProvider)
+        OpenPGPKey.OpenPGPSecretKey stubbedDecryptionKey,
+        KeyPassphraseProvider userPinProvider)
         throws PGPException
     {
         PGPException lastException = null;
@@ -115,10 +141,63 @@ public class OpenPGPSmartCardManager
             try
             {
                 PublicKeyDataDecryptorFactory factory =
-                    backend.providePublicKeyDataDecryptorFactory(secretKey, passphraseProvider);
+                    backend.providePublicKeyDataDecryptorFactory(stubbedDecryptionKey, userPinProvider);
                 if (factory != null)
                 {
                     return factory;
+                }
+            }
+            catch (NoSuchElementException e)
+            {
+                // this backend has no card holding the key - try the next one
+            }
+            catch (PGPException e)
+            {
+                if (lastException == null)
+                {
+                    lastException = e;
+                }
+            }
+        }
+
+        if (lastException != null)
+        {
+            throw lastException;
+        }
+        return null;
+    }
+
+    /**
+     * Ask each registered backend in turn for a content signer builder provider, returning the first one produced.
+     * A backend that has no card for this key contributes null and the next backend is tried; a backend
+     * that fails outright does not stop the remaining backends from being asked, but its exception is
+     * kept and rethrown if no backend can serve the key - so the caller sees the real reason (wrong PIN,
+     * card locked, communication failure) rather than a bare "no provider".
+     *
+     * @param stubbedSigningKey stubbed secret key the message will be signed with
+     * @param userPinProvider callback supplying the device PIN
+     * @return a content signer builder provider, or null if no backend has a matching card
+     * @throws PGPException if every backend that recognized the key failed to produce a provider
+     */
+    @Override
+    public PGPContentSignerBuilderProvider getPGPContentSignerBuilderProvider(
+            OpenPGPKey.OpenPGPSecretKey stubbedSigningKey,
+            KeyPassphraseProvider userPinProvider,
+            int hashAlgorithmId)
+            throws PGPException
+    {
+        PGPException lastException = null;
+        for (Iterator<OpenPGPSmartCardBackend<?>> it = backends.iterator(); it.hasNext();)
+        {
+            OpenPGPSmartCardBackend<?> backend = it.next();
+            try
+            {
+                PGPContentSignerBuilderProvider contentSignerBuilderProvider =
+                        backend.getPGPContentSignerBuilderProvider(
+                                stubbedSigningKey, userPinProvider, hashAlgorithmId);
+                if (contentSignerBuilderProvider != null)
+                {
+                    return contentSignerBuilderProvider;
                 }
             }
             catch (NoSuchElementException e)

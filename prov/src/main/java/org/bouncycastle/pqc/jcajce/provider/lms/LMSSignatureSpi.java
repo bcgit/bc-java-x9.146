@@ -16,6 +16,10 @@ import org.bouncycastle.crypto.signers.lms.LMSContext;
 import org.bouncycastle.crypto.signers.LMSContextBasedSigner;
 import org.bouncycastle.crypto.signers.LMSContextBasedVerifier;
 
+/**
+ * @deprecated use {@link org.bouncycastle.jcajce.provider.asymmetric.lms.LMSSignatureSpi} instead.
+ */
+@Deprecated
 public class LMSSignatureSpi
     extends Signature
 {

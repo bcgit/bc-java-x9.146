@@ -34,7 +34,7 @@ public class VMPCEngine implements StreamCipher
      *    whether or not we are for encryption.
      * @param params
      *    the parameters required to set up the cipher.
-     * @exception IllegalArgumentException
+     * @throws IllegalArgumentException
      *    if the params argument is inappropriate.
      */
     public void init(boolean forEncryption, CipherParameters params)
@@ -107,6 +107,13 @@ public class VMPCEngine implements StreamCipher
         if ((outOff + len) > out.length)
         {
             throw new OutputLengthException("output buffer too short");
+        }
+
+        // output overlapping the input from ahead of it would overwrite input not yet read, so the input is first moved to where the output goes
+        if (in == out && inOff < outOff && outOff - inOff < len)
+        {
+            System.arraycopy(in, inOff, out, outOff, len);
+            inOff = outOff;
         }
 
         for (int i = 0; i < len; i++)

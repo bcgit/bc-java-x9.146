@@ -9,6 +9,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.Provider;
 import java.security.PublicKey;
+import java.security.spec.AlgorithmParameterSpec;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.HashSet;
@@ -40,6 +41,7 @@ import org.bouncycastle.jcajce.spec.UserKeyingMaterialSpec;
 import org.bouncycastle.operator.DefaultSecretKeySizeProvider;
 import org.bouncycastle.operator.SecretKeySizeProvider;
 import org.bouncycastle.util.Arrays;
+import org.bouncycastle.util.Properties;
 import org.bouncycastle.util.Pack;
 
 public abstract class JceKeyAgreeRecipient
@@ -138,10 +140,20 @@ public abstract class JceKeyAgreeRecipient
         PublicKey senderPublicKey, ASN1OctetString userKeyingMaterial, PrivateKey receiverPrivateKey, KeyMaterialGenerator kmGen)
         throws CMSException, GeneralSecurityException, IOException
     {
+        ASN1ObjectIdentifier agreeAlgOID = keyEncAlg.getAlgorithm();
+
         receiverPrivateKey = CMSUtils.cleanPrivateKey(receiverPrivateKey);
 
-        if (CMSUtils.isMQV(keyEncAlg.getAlgorithm()))
+        AlgorithmParameterSpec initParams = null;
+
+        if (CMSUtils.isMQV(agreeAlgOID))
         {
+            // RFC 5753 sec. 3.2.1: for 1-Pass ECMQV the ukm MUST be present
+            if (userKeyingMaterial == null)
+            {
+                throw new CMSException("User keying material must be present for MQV.");
+            }
+
             MQVuserKeyingMaterial ukm = MQVuserKeyingMaterial.getInstance(userKeyingMaterial.getOctets());
 
             SubjectPublicKeyInfo pubInfo = new SubjectPublicKeyInfo(
@@ -149,81 +161,65 @@ public abstract class JceKeyAgreeRecipient
                                                 ukm.getEphemeralPublicKey().getPublicKey().getBytes());
 
             X509EncodedKeySpec pubSpec = new X509EncodedKeySpec(pubInfo.getEncoded());
-            KeyFactory fact = helper.createKeyFactory(keyEncAlg.getAlgorithm());
+            KeyFactory fact = helper.createKeyFactory(agreeAlgOID);
             PublicKey ephemeralKey = fact.generatePublic(pubSpec);
 
-            KeyAgreement agreement = helper.createKeyAgreement(keyEncAlg.getAlgorithm());
+            // RFC 5753 sec. 3.2.3 / 7.2: the KDF SharedInfo is DER(ECC-CMS-SharedInfo) with the addedukm as
+            // its entityUInfo, exactly as for ECDH; the generator passed in selects which form is tried.
+            byte[] addedukm = (ukm.getAddedukm() != null) ? ukm.getAddedukm().getOctets() : null;
+            byte[] ukmKeyingMaterial = kmGen.generateKDFMaterial(wrapAlg, keySizeProvider.getKeySize(wrapAlg), addedukm);
 
-            byte[] ukmKeyingMaterial = (ukm.getAddedukm() != null) ? ukm.getAddedukm().getOctets() : null;
-            if (kmGen == old_ecc_cms_Generator)
-            {
-                ukmKeyingMaterial = old_ecc_cms_Generator.generateKDFMaterial(wrapAlg, keySizeProvider.getKeySize(wrapAlg), ukmKeyingMaterial);
-            }
-
-            try
-            {
-            agreement.init(receiverPrivateKey, new MQVParameterSpec(receiverPrivateKey, ephemeralKey, ukmKeyingMaterial));
-            agreement.doPhase(senderPublicKey, true);
-
-            return agreement.generateSecret(wrapAlg.getAlgorithm().getId());
-            }
-            catch (Exception e)
-            {
-                throw new GeneralSecurityException(e.toString());
-            }
+            initParams = new MQVParameterSpec(receiverPrivateKey, ephemeralKey, ukmKeyingMaterial);
         }
         else
         {
-            KeyAgreement agreement = helper.createKeyAgreement(keyEncAlg.getAlgorithm());
-
-            UserKeyingMaterialSpec userKeyingMaterialSpec = null;
-
-            if (CMSUtils.isEC(keyEncAlg.getAlgorithm()))
+            if (CMSUtils.isEC(agreeAlgOID))
             {
                 if (userKeyingMaterial != null)
                 {
                     byte[] ukmKeyingMaterial = kmGen.generateKDFMaterial(wrapAlg, keySizeProvider.getKeySize(wrapAlg), userKeyingMaterial.getOctets());
 
-                    userKeyingMaterialSpec = new UserKeyingMaterialSpec(ukmKeyingMaterial);
+                    initParams = new UserKeyingMaterialSpec(ukmKeyingMaterial);
                 }
                 else
                 {
                     byte[] ukmKeyingMaterial = kmGen.generateKDFMaterial(wrapAlg, keySizeProvider.getKeySize(wrapAlg), null);
 
-                    userKeyingMaterialSpec = new UserKeyingMaterialSpec(ukmKeyingMaterial);
+                    initParams = new UserKeyingMaterialSpec(ukmKeyingMaterial);
                 }
             }
-            else if (CMSUtils.isRFC2631(keyEncAlg.getAlgorithm()))
+            else if (CMSUtils.isRFC2631(agreeAlgOID))
             {
                 if (userKeyingMaterial != null)
                 {
-                    userKeyingMaterialSpec = new UserKeyingMaterialSpec(userKeyingMaterial.getOctets());
+                    initParams = new UserKeyingMaterialSpec(userKeyingMaterial.getOctets());
                 }
             }
-            else if (CMSUtils.isGOST(keyEncAlg.getAlgorithm()))
+            else if (CMSUtils.isGOST(agreeAlgOID))
             {
                 if (userKeyingMaterial != null)
                 {
-                    userKeyingMaterialSpec = new UserKeyingMaterialSpec(userKeyingMaterial.getOctets());
+                    initParams = new UserKeyingMaterialSpec(userKeyingMaterial.getOctets());
                 }
             }
             else
             {
-                throw new CMSException("Unknown key agreement algorithm: " + keyEncAlg.getAlgorithm());
+                throw new CMSException("Unknown key agreement algorithm: " + agreeAlgOID);
             }
+        }
 
-            try
-            {
-            agreement.init(receiverPrivateKey, userKeyingMaterialSpec);
+        KeyAgreement agreement = helper.createKeyAgreement(agreeAlgOID);
 
+        try
+        {
+            agreement.init(receiverPrivateKey, initParams);
             agreement.doPhase(senderPublicKey, true);
 
             return agreement.generateSecret(wrapAlg.getAlgorithm().getId());
-            }
-            catch (Exception e)
-            {
-                throw new GeneralSecurityException(e.toString());
-            }
+        }
+        catch (Exception e)
+        {
+            throw new GeneralSecurityException(e.toString());
         }
     }
 
@@ -272,13 +268,21 @@ public abstract class JceKeyAgreeRecipient
                 // might be a pre-RFC 5753 message
                 if (possibleOldMessages.contains(keyEncryptionAlgorithm.getAlgorithm()))
                 {
-                    SecretKey agreedWrapKey = calculateAgreedWrapKey(keyEncryptionAlgorithm, wrapAlg,
-                        senderPublicKey, userKeyingMaterial, recipientKey, old_ecc_cms_Generator);
+                    try
+                    {
+                        SecretKey agreedWrapKey = calculateAgreedWrapKey(keyEncryptionAlgorithm, wrapAlg,
+                            senderPublicKey, userKeyingMaterial, recipientKey, old_ecc_cms_Generator);
 
-                    return unwrapSessionKey(wrapAlg.getAlgorithm(), agreedWrapKey, contentEncryptionAlgorithm.getAlgorithm(), encryptedContentEncryptionKey);
+                        return unwrapSessionKey(wrapAlg.getAlgorithm(), agreedWrapKey, contentEncryptionAlgorithm.getAlgorithm(), encryptedContentEncryptionKey);
+                    }
+                    catch (InvalidKeyException ex)
+                    {
+                        // fall through to the raw ukm form, reporting the original failure if that fails too
+                    }
                 }
-                // one last try - people do actually do this it turns out
-                if (userKeyingMaterial != null)
+                // one last try - the raw ukm as the KDF SharedInfo: people do actually do this it turns out, and
+                // for ECMQV it is the form BC itself produced from 1.53 to 1.86.
+                if (userKeyingMaterial != null && Properties.isOverrideSet(Properties.CMS_ALLOW_LEGACY_KEYAGREE_KDF, true))
                 {
                     try
                     {
@@ -310,6 +314,10 @@ public abstract class JceKeyAgreeRecipient
         catch (NoSuchPaddingException e)
         {
             throw new CMSException("required padding not supported.", e);
+        }
+        catch (CMSException e)
+        {
+            throw e;
         }
         catch (Exception e)
         {

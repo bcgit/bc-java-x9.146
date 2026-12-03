@@ -175,7 +175,7 @@ import org.bouncycastle.util.encoders.Hex;
  * <li>{@link Properties#PKCS12_MAX_IT_COUNT} — caps the PBE iteration count
  *     accepted on load.</li>
  * <li>{@link Properties#PKCS12_STORE_IT_COUNT} — the PBE iteration count used
- *     when writing (default 600,000, twice that for the MAC).</li>
+ *     when writing (default 300,000, twice that for the MAC).</li>
  * <li>{@link Properties#PKCS12_IGNORE_USELESS_PASSWD} — accepts a password
  *     supplied where none is needed.</li>
  * <li>{@link Properties#PKCS12_ALLOW_SUN_SECRET_KEYS} — opt-in SunJCE
@@ -225,11 +225,15 @@ public class PKCS12KeyStoreSpi
     private ASN1ObjectIdentifier keyAlgorithm;
     private ASN1ObjectIdentifier certAlgorithm;
 
-    private AlgorithmIdentifier macAlgorithm = new AlgorithmIdentifier(OIWObjectIdentifiers.idSHA1, DERNull.INSTANCE);
+    // what a store writes its MAC with until a file it loads says otherwise
+    private static final AlgorithmIdentifier DEFAULT_MAC_ALGORITHM = new AlgorithmIdentifier(OIWObjectIdentifiers.idSHA1, DERNull.INSTANCE);
+    private static final int DEFAULT_MAC_SALT_LENGTH = 20;
+
+    private AlgorithmIdentifier macAlgorithm = DEFAULT_MAC_ALGORITHM;
     // The MAC iteration count: taken from a loaded file so that storing it again preserves it,
     // and -1 until then, meaning doStore should use the store-time default.
     private int itCount = -1;
-    private int saltLength = 20;
+    private int saltLength = DEFAULT_MAC_SALT_LENGTH;
 
     private class CertId
     {
@@ -967,13 +971,62 @@ public class PKCS12KeyStoreSpi
         }
     }
 
+    /**
+     * Load the store from a stream, or make it empty when the stream is null, as KeyStore.load() specifies.
+     * A load that fails leaves the store as it was before the call.
+     */
     public void engineLoad(
         InputStream stream,
         char[] password)
         throws IOException
     {
-        if (stream == null)     // just initialising
+        IgnoresCaseHashtable savedKeys = keys;
+        IgnoresCaseHashtable savedLocalIds = localIds;
+        IgnoresCaseHashtable savedCerts = certs;
+        Hashtable savedChainCerts = chainCerts;
+        Hashtable savedKeyCerts = keyCerts;
+        AlgorithmIdentifier savedMacAlgorithm = macAlgorithm;
+        int savedItCount = itCount;
+        int savedSaltLength = saltLength;
+
+        boolean loaded = false;
+        try
         {
+            doLoad(stream, password);
+            loaded = true;
+        }
+        finally
+        {
+            if (!loaded)
+            {
+                keys = savedKeys;
+                localIds = savedLocalIds;
+                certs = savedCerts;
+                chainCerts = savedChainCerts;
+                keyCerts = savedKeyCerts;
+                macAlgorithm = savedMacAlgorithm;
+                itCount = savedItCount;
+                saltLength = savedSaltLength;
+            }
+        }
+    }
+
+    private void doLoad(
+        InputStream stream,
+        char[] password)
+        throws IOException
+    {
+        if (stream == null)     // an empty store
+        {
+            keys = new IgnoresCaseHashtable();
+            localIds = new IgnoresCaseHashtable();
+            certs = new IgnoresCaseHashtable();
+            chainCerts = new Hashtable();
+            keyCerts = new Hashtable();
+            macAlgorithm = DEFAULT_MAC_ALGORITHM;
+            itCount = -1;
+            saltLength = DEFAULT_MAC_SALT_LENGTH;
+
             return;
         }
 
@@ -1029,14 +1082,13 @@ public class PKCS12KeyStoreSpi
                 // declared IOException by parsing them under the same guard as the MAC itself.
                 MacData mData = bag.getMacData();
                 DigestInfo dInfo = mData.getMac();
-                macAlgorithm = dInfo.getAlgorithmId();
+                AlgorithmIdentifier fileMacAlgorithm = dInfo.getAlgorithmId();
                 byte[] salt = mData.getSalt();
-                itCount = PKCS12Util.validateIterationCount(mData.getIterationCount());
-                saltLength = salt.length;
+                int fileItCount = PKCS12Util.validateIterationCount(mData.getIterationCount());
 
                 byte[] data = PKCS12Util.getContentOctets(info);
 
-                byte[] res = calculatePbeMac(helper, macAlgorithm, salt, itCount, password, false, data);
+                byte[] res = calculatePbeMac(helper, fileMacAlgorithm, salt, fileItCount, password, false, data);
                 byte[] dig = dInfo.getDigest();
 
                 if (!Arrays.constantTimeAreEqual(res, dig))
@@ -1048,7 +1100,7 @@ public class PKCS12KeyStoreSpi
                     }
 
                     // Try with incorrect zero length password
-                    res = calculatePbeMac(helper, macAlgorithm, salt, itCount, password, true, data);
+                    res = calculatePbeMac(helper, fileMacAlgorithm, salt, fileItCount, password, true, data);
 
                     if (!Arrays.constantTimeAreEqual(res, dig))
                     {
@@ -1057,6 +1109,13 @@ public class PKCS12KeyStoreSpi
 
                     wrongPKCS12Zero = true;
                 }
+
+                // the file has verified: a write may now keep the MAC algorithm, count and salt
+                // length it arrived with. The salt bytes are not inherited - they are generated per
+                // write - and nothing is latched from a file that failed the check above.
+                macAlgorithm = fileMacAlgorithm;
+                itCount = fileItCount;
+                saltLength = PKCS12Util.getMacSaltLength(salt.length);
             }
             catch (IOException e)
             {
@@ -1066,6 +1125,14 @@ public class PKCS12KeyStoreSpi
             {
                 throw Exceptions.ioException("error constructing MAC: " + e.toString(), e);
             }
+        }
+        else
+        {
+            // a file with no MAC has no shape for a write to inherit, so put the defaults back
+            // rather than let one loaded earlier into this store carry over to it
+            macAlgorithm = DEFAULT_MAC_ALGORITHM;
+            itCount = -1;
+            saltLength = DEFAULT_MAC_SALT_LENGTH;
         }
 
         keys = new IgnoresCaseHashtable();
@@ -1102,7 +1169,10 @@ public class PKCS12KeyStoreSpi
                             }
                             else if (b.getBagId().equals(secretBag))
                             {
-                                processSecretBag(b, password, wrongPKCS12Zero);
+                                if (processSecretBag(b, password, wrongPKCS12Zero))
+                                {
+                                    noEnc = false;
+                                }
                             }
                             else
                             {
@@ -1477,14 +1547,18 @@ public class PKCS12KeyStoreSpi
      *     bytes.</li>
      * </ul>
      * Unrecognised secretTypeId OIDs are reported as an IOException.
+     *
+     * @return true if the bag was decrypted with the password (the SunJCE
+     * encoding), false if its key was held in the clear.
      */
-    private void processSecretBag(SafeBag b, char[] password, boolean wrongPKCS12Zero)
+    private boolean processSecretBag(SafeBag b, char[] password, boolean wrongPKCS12Zero)
         throws IOException
     {
         SecretBag sBag = SecretBag.getInstance(b.getBagValue());
         ASN1ObjectIdentifier secretTypeId = sBag.getSecretTypeId();
 
         SecretKey secretKey;
+        boolean decrypted;
         if (PKCSObjectIdentifiers.pkcs8ShroudedKeyBag.equals(secretTypeId))
         {
             // SunJCE's non-standard nested encoding (Phase 2) — only honoured
@@ -1495,12 +1569,14 @@ public class PKCS12KeyStoreSpi
                 throw new IOException("unrecognised PKCS12 secretBag algorithm: " + secretTypeId);
             }
             secretKey = decodeSunStyleSecretBag(sBag, password, wrongPKCS12Zero);
+            decrypted = true;
         }
         else
         {
             String alg = PKCS12Util.resolveSecretKeyAlgName(secretTypeId);
             byte[] keyBytes = ASN1OctetString.getInstance(sBag.getSecretValue()).getOctets();
             secretKey = new SecretKeySpec(keyBytes, alg);
+            decrypted = false;
         }
 
         String alias = null;
@@ -1524,6 +1600,8 @@ public class PKCS12KeyStoreSpi
         {
             keys.put("unmarked", secretKey);
         }
+
+        return decrypted;
     }
 
     /**
@@ -1571,6 +1649,27 @@ public class PKCS12KeyStoreSpi
          }
 
          throw new IllegalStateException("unknown encryption OID in getAlgParams()");
+    }
+
+    /**
+     * The AlgorithmIdentifier for an encrypted SafeContents block: a fresh salt with the given
+     * iteration count, under PBES2 for the AES algorithms or the PKCS#12 PBE scheme otherwise.
+     */
+    private AlgorithmIdentifier createContentAlgId(ASN1ObjectIdentifier algorithm, int itCount)
+    {
+        byte[] salt = new byte[SALT_SIZE];
+
+        random.nextBytes(salt);
+
+        if (isPBKDF2(algorithm))
+        {
+            PBKDF2Params params = new PBKDF2Params(salt, itCount, getKeyLength(algorithm), new AlgorithmIdentifier(PKCSObjectIdentifiers.id_hmacWithSHA256, DERNull.INSTANCE));
+            return new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, new PBES2Parameters(
+                new KeyDerivationFunc(PKCSObjectIdentifiers.id_PBKDF2, params), new EncryptionScheme(algorithm, getAlgParams(algorithm))));
+        }
+
+        PKCS12PBEParams params = new PKCS12PBEParams(salt, itCount);
+        return new AlgorithmIdentifier(algorithm, params.toASN1Primitive());
     }
     
     public void engineStore(LoadStoreParameter param)
@@ -1759,8 +1858,8 @@ public class PKCS12KeyStoreSpi
             String name = (String)ks.nextElement();
             Key entryKey = (Key)keys.get(name);
             // SecretKey entries (RFC 7292 sec. 4.2.5 secretBag) are emitted
-            // alongside the certBag entries below, inside the encrypted
-            // SafeContents block. Skip them in this private-key pass.
+            // below, in an encrypted SafeContents block of their own. Skip
+            // them in this private-key pass.
             if (!(entryKey instanceof PrivateKey))
             {
                 continue;
@@ -1864,23 +1963,8 @@ public class PKCS12KeyStoreSpi
         //
         // certificate processing
         //
-        byte[] cSalt = new byte[SALT_SIZE];
-
-        random.nextBytes(cSalt);
-
         ASN1EncodableVector certSeq = new ASN1EncodableVector();
-        AlgorithmIdentifier cAlgId;
-        if (isPBKDF2(certAlgorithm))
-        {
-            PBKDF2Params cParams = new PBKDF2Params(cSalt, storeItCount, getKeyLength(certAlgorithm), new AlgorithmIdentifier(PKCSObjectIdentifiers.id_hmacWithSHA256, DERNull.INSTANCE));
-            cAlgId = new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, new PBES2Parameters(
-                new KeyDerivationFunc(PKCSObjectIdentifiers.id_PBKDF2, cParams), new EncryptionScheme(certAlgorithm, getAlgParams(certAlgorithm))));
-        }
-        else
-        {
-            PKCS12PBEParams cParams = new PKCS12PBEParams(cSalt, storeItCount);
-            cAlgId = new AlgorithmIdentifier(certAlgorithm, cParams.toASN1Primitive());
-        }
+        AlgorithmIdentifier cAlgId = createContentAlgId(certAlgorithm, storeItCount);
         Hashtable doneCerts = new Hashtable();
 
         Enumeration cs = keys.keys();
@@ -1891,7 +1975,7 @@ public class PKCS12KeyStoreSpi
                 String name = (String)cs.nextElement();
                 // SecretKey entries have no associated certificate; skip
                 // them here, they're written as SafeBags of type secretBag
-                // alongside the certBag entries below.
+                // in a block of their own below.
                 if (keys.get(name) instanceof SecretKey)
                 {
                     continue;
@@ -2055,11 +2139,11 @@ public class PKCS12KeyStoreSpi
             }
         }
 
-        // SecretKey entries: emit RFC 7292 sec. 4.2.5 secretBag SafeBags
-        // into the same encrypted SafeContents block as the certBags. The
-        // PFX-level PBE on this block provides confidentiality for the
-        // raw key bytes; the bagValue itself carries the algorithm OID
-        // (resolveSecretKeyOid) and the encoded key as a DER OCTET STRING.
+        // SecretKey entries: emit RFC 7292 sec. 4.2.5 secretBag SafeBags into a SafeContents block of
+        // their own, encrypted with the private keys' algorithm rather than the certificates' (by
+        // default 40-bit RC2). The bagValue carries the algorithm OID (resolveSecretKeyOid) and the
+        // encoded key as a DER OCTET STRING.
+        ASN1EncodableVector secretSeq = new ASN1EncodableVector();
         Enumeration sks = keys.keys();
         while (sks.hasMoreElements())
         {
@@ -2088,18 +2172,36 @@ public class PKCS12KeyStoreSpi
             skName.add(new DERSequence(fSeq));
 
             SafeBag sBag = new SafeBag(secretBag, innerBag.toASN1Primitive(), new DERSet(skName));
-            certSeq.add(sBag);
+            secretSeq.add(sBag);
         }
 
         byte[] certSeqEncoded = new DERSequence(certSeq).getEncoded(ASN1Encoding.DER);
         byte[] certBytes = cryptData(true, cAlgId, password, false, certSeqEncoded);
         EncryptedData cInfo = new EncryptedData(data, cAlgId, new BEROctetString(certBytes));
 
-        ContentInfo[] info = new ContentInfo[]
-            {
-                new ContentInfo(data, keyString),
-                new ContentInfo(encryptedData, cInfo.toASN1Primitive())
-            };
+        ContentInfo[] info;
+        if (secretSeq.size() == 0)
+        {
+            info = new ContentInfo[]
+                {
+                    new ContentInfo(data, keyString),
+                    new ContentInfo(encryptedData, cInfo.toASN1Primitive())
+                };
+        }
+        else
+        {
+            AlgorithmIdentifier sAlgId = createContentAlgId(keyAlgorithm, storeItCount);
+            byte[] secretSeqEncoded = new DERSequence(secretSeq).getEncoded(ASN1Encoding.DER);
+            byte[] secretBytes = cryptData(true, sAlgId, password, false, secretSeqEncoded);
+            EncryptedData sInfo = new EncryptedData(data, sAlgId, new BEROctetString(secretBytes));
+
+            info = new ContentInfo[]
+                {
+                    new ContentInfo(data, keyString),
+                    new ContentInfo(encryptedData, cInfo.toASN1Primitive()),
+                    new ContentInfo(encryptedData, sInfo.toASN1Primitive())
+                };
+        }
 
         AuthenticatedSafe auth = new AuthenticatedSafe(info);
 
@@ -2110,10 +2212,6 @@ public class PKCS12KeyStoreSpi
         //
         // create the mac
         //
-        byte[] mSalt = new byte[saltLength];
-
-        random.nextBytes(mSalt);
-
         byte[] data = PKCS12Util.getContentOctets(mainInfo);
 
         MacData mData;
@@ -2124,11 +2222,19 @@ public class PKCS12KeyStoreSpi
         }
         else
         {
+            byte[] mSalt = new byte[saltLength];
+
+            random.nextBytes(mSalt);
+
             try
             {
-                byte[] res = calculatePbeMac(helper, macAlgorithm, mSalt, macItCount, password, false, data);
+                // a PBMAC1 algorithm here came from a file this store loaded - RFC 9579 sec. 7
+                // files are read by this store too - and carries that file's PBKDF2 salt with it
+                AlgorithmIdentifier writeMacAlgorithm = PKCS12Util.getWriteMacAlgorithm(macAlgorithm, random);
 
-                DigestInfo dInfo = new DigestInfo(macAlgorithm, res);
+                byte[] res = calculatePbeMac(helper, writeMacAlgorithm, mSalt, macItCount, password, false, data);
+
+                DigestInfo dInfo = new DigestInfo(writeMacAlgorithm, res);
 
                 mData = new MacData(dInfo, mSalt, macItCount);
             }
@@ -2411,7 +2517,7 @@ public class PKCS12KeyStoreSpi
     {
         public DefPKCS12KeyStoreAES256()
         {
-            super(new BCJcaJceHelper(), new PKCS12KeyStoreSpi(new BCJcaJceHelper(), NISTObjectIdentifiers.id_aes256_CBC, NISTObjectIdentifiers.id_aes128_CBC));
+            super(new DefaultJcaJceHelper(), new PKCS12KeyStoreSpi(new DefaultJcaJceHelper(), NISTObjectIdentifiers.id_aes256_CBC, NISTObjectIdentifiers.id_aes128_CBC));
         }
     }
 
@@ -2420,7 +2526,7 @@ public class PKCS12KeyStoreSpi
     {
         public DefPKCS12KeyStoreAES256GCM()
         {
-            super(new BCJcaJceHelper(), new PKCS12KeyStoreSpi(new BCJcaJceHelper(), NISTObjectIdentifiers.id_aes256_GCM, NISTObjectIdentifiers.id_aes128_GCM));
+            super(new DefaultJcaJceHelper(), new PKCS12KeyStoreSpi(new DefaultJcaJceHelper(), NISTObjectIdentifiers.id_aes256_GCM, NISTObjectIdentifiers.id_aes128_GCM));
         }
     }
 

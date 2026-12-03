@@ -266,6 +266,129 @@ public class AIMerTest
     }
 
     /**
+     * initSign / initVerify start a new message: bytes passed to update() before a re-initialisation,
+     * or before switching between signing and verifying, must not reach the next signature.
+     */
+    public void testReinitDiscardsBufferedMessage()
+        throws Exception
+    {
+        byte[] stale = Strings.toByteArray("stale");
+
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("AIMer", "BCPQC");
+
+        kpg.initialize(AIMerParameterSpec.aimer128f, new SecureRandom());
+
+        KeyPair kp = kpg.generateKeyPair();
+
+        Signature signer = Signature.getInstance("AIMer", "BCPQC");
+
+        signer.initSign(kp.getPrivate(), new SecureRandom());
+
+        signer.update(msg, 0, msg.length);
+
+        byte[] s = signer.sign();
+
+        // an abandoned sign, then a sign of msg: the result is a signature on msg alone
+        Signature sig = Signature.getInstance("AIMer", "BCPQC");
+
+        sig.initSign(kp.getPrivate(), new SecureRandom());
+        sig.update(stale, 0, stale.length);
+        sig.initSign(kp.getPrivate(), new SecureRandom());
+        sig.update(msg, 0, msg.length);
+
+        byte[] s2 = sig.sign();
+
+        Signature verifier = Signature.getInstance("AIMer", "BCPQC");
+
+        verifier.initVerify(kp.getPublic());
+        verifier.update(msg, 0, msg.length);
+
+        assertTrue("re-initSign kept the earlier update", verifier.verify(s2));
+
+        // an abandoned verify, then a verify of msg
+        sig.initVerify(kp.getPublic());
+        sig.update(stale, 0, stale.length);
+        sig.initVerify(kp.getPublic());
+        sig.update(msg, 0, msg.length);
+
+        assertTrue("re-initVerify kept the earlier update", sig.verify(s));
+
+        // an abandoned sign, then a verify of msg on the same object
+        sig.initSign(kp.getPrivate(), new SecureRandom());
+        sig.update(stale, 0, stale.length);
+        sig.initVerify(kp.getPublic());
+        sig.update(msg, 0, msg.length);
+
+        assertTrue("initVerify after initSign kept the earlier update", sig.verify(s));
+    }
+
+    /**
+     * initSign(key) takes its randomness from the default source, not from the SecureRandom an earlier
+     * initSign(key, random) on the same object was given.
+     */
+    public void testInitSignWithoutRandomUsesDefaultSource()
+        throws Exception
+    {
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("AIMer", "BCPQC");
+
+        kpg.initialize(AIMerParameterSpec.aimer128f, new SecureRandom());
+
+        KeyPair kp = kpg.generateKeyPair();
+
+        CountingSecureRandom random = new CountingSecureRandom();
+        Signature signer = Signature.getInstance("AIMer", "BCPQC");
+
+        signer.initSign(kp.getPrivate(), random);
+        signer.update(msg, 0, msg.length);
+        signer.sign();
+
+        assertTrue("initSign(key, random) did not draw from random", random.count > 0);
+
+        int count = random.count;
+
+        signer.initSign(kp.getPrivate());
+        signer.update(msg, 0, msg.length);
+
+        byte[] s = signer.sign();
+
+        assertEquals("initSign(key) drew from the SecureRandom of an earlier init", count, random.count);
+
+        Signature verifier = Signature.getInstance("AIMer", "BCPQC");
+
+        verifier.initVerify(kp.getPublic());
+        verifier.update(msg, 0, msg.length);
+
+        assertTrue(verifier.verify(s));
+    }
+
+    /**
+     * A public key that is not an AIMer key is refused with an InvalidKeyException that keeps the
+     * decoding failure as its cause.
+     */
+    public void testForeignPublicKeyKeepsCause()
+        throws Exception
+    {
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC", "BC");
+
+        kpg.initialize(256, new SecureRandom());
+
+        PublicKey ecKey = kpg.generateKeyPair().getPublic();
+
+        Signature sig = Signature.getInstance("AIMer", "BCPQC");
+
+        try
+        {
+            sig.initVerify(ecKey);
+            fail("no exception");
+        }
+        catch (InvalidKeyException e)
+        {
+            assertTrue(e.getMessage(), e.getMessage().startsWith("unknown public key passed to AIMer: "));
+            assertNotNull("cause dropped", e.getCause());
+        }
+    }
+
+    /**
      * Verify that the BC provider's key-info-converter mechanism (populated by
      * {@code BouncyCastleProvider.loadPQCKeys()}) recognises every AIMer OID
      * and decodes encoded key infos to AIMer keys equal to the originals.
@@ -305,5 +428,17 @@ public class AIMerTest
 
         assertEquals(spec.getName() + ": public key equality", kp.getPublic(), decPub);
         assertEquals(spec.getName() + ": private key equality", kp.getPrivate(), decPriv);
+    }
+
+    private static class CountingSecureRandom
+        extends SecureRandom
+    {
+        int count;
+
+        public void nextBytes(byte[] bytes)
+        {
+            count++;
+            super.nextBytes(bytes);
+        }
     }
 }

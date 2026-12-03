@@ -533,13 +533,14 @@ public class BaseBlockCipher
         }
         else if (modeName.equals("CCM"))
         {
-            ivLength = 12; // CCM nonce 7..13 bytes
             if (baseEngine instanceof DSTU7624Engine)
             {
+                ivLength = baseEngine.getBlockSize(); // DSTU 7624 CCM takes a whole-block nonce, as the OID form does
                 cipher = new AEADGenericBlockCipher(new KCCMBlockCipher(baseEngine));
             }
             else
             {
+                ivLength = 12; // CCM nonce 7..13 bytes
                 cipher = new AEADGenericBlockCipher(CCMBlockCipher.newInstance(baseEngine));
             }
         }
@@ -774,7 +775,7 @@ public class BaseBlockCipher
                 pbeSpec = new PBEParameterSpec(((PBKDF2KeyWithParameters)k).getSalt(), ((PBKDF2KeyWithParameters)k).getIterationCount());
             }
 
-            param = PBE.Util.makePBEParameters(k.getEncoded(), PKCS5S2, PBE.SHA512, keySizeInBits, 0, pbeSpec, cipher.getAlgorithmName());
+            param = PBE.Util.makePBEParameters(k.getEncoded(), PKCS5S2, PBE.Util.getPBKDF2CipherDigest(k), keySizeInBits, 0, pbeSpec, cipher.getAlgorithmName());
             if (param instanceof ParametersWithIV)
             {
                 ivParam = (ParametersWithIV)param;
@@ -800,6 +801,7 @@ public class BaseBlockCipher
             else if (paramSpec instanceof PBEParameterSpec)
             {
                 pbeSpec = (PBEParameterSpec)paramSpec;
+                PBE.Util.checkIterationCount(paramSpec);
                 param = PBE.Util.makePBEParameters(k, paramSpec, cipher.getUnderlyingCipher().getAlgorithmName());
             }
             else

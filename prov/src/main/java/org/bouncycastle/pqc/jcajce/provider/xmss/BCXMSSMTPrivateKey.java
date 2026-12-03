@@ -17,6 +17,10 @@ import org.bouncycastle.crypto.util.PrivateKeyInfoFactory;
 import org.bouncycastle.pqc.jcajce.interfaces.XMSSMTPrivateKey;
 import org.bouncycastle.util.Exceptions;
 
+/**
+ * @deprecated use {@link org.bouncycastle.jcajce.provider.asymmetric.xmss.BCXMSSMTPrivateKey} instead.
+ */
+@Deprecated
 public class BCXMSSMTPrivateKey
     implements PrivateKey, XMSSMTPrivateKey, Destroyable
 {

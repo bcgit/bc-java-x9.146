@@ -1,5 +1,6 @@
 package org.bouncycastle.openpgp.api.operator.bc;
 
+import org.bouncycastle.crypto.params.AsymmetricKeyParameter;
 import org.bouncycastle.openpgp.PGPException;
 import org.bouncycastle.openpgp.PGPKeyPair;
 import org.bouncycastle.openpgp.api.OpenPGPKey;
@@ -9,7 +10,7 @@ import org.bouncycastle.openpgp.operator.bc.BcPublicKeyDataDecryptorFactory;
 /**
  * Base class for a {@link BcPublicKeyDataDecryptorFactory} whose private key material is held outside
  * the OpenPGP key - typically on a hardware token - as described by
- * <a href="https://datatracker.ietf.org/doc/draft-dkg-openpgp-external-secrets/">OpenPGP External Secret
+ * <a href="https://datatracker.ietf.org/doc/draft-ietf-openpgp-external-secrets/">OpenPGP External Secret
  * Keys</a> and signalled by {@link org.bouncycastle.bcpg.SecretKeyPacket#USAGE_EXTERNAL}.
  * <p>
  * All session-key recovery logic (packet parsing, length checks, the RFC 6637 / RFC 9580 KDF and key
@@ -17,7 +18,7 @@ import org.bouncycastle.openpgp.operator.bc.BcPublicKeyDataDecryptorFactory;
  * private-key operation by implementing {@link #getExternalKeyCryptoCallback()}.
  * <p>
  * Note that a secret key handled through this class need not actually be external: if the supplied key
- * does carry usable software key material, {@link #getCryptoCallback()} returns the inherited software
+ * does carry usable software key material, {@link #getCryptoCallback(AsymmetricKeyParameter)} returns the inherited software
  * callback so the (much cheaper) in-process path is used instead.
  */
 public abstract class BcExternalPublicKeyDataDecryptorFactory
@@ -61,12 +62,12 @@ public abstract class BcExternalPublicKeyDataDecryptorFactory
     }
 
     @Override
-    protected BcPublicKeyCryptoCallback getCryptoCallback()
+    protected BcPublicKeyCryptoCallback getCryptoCallback(AsymmetricKeyParameter privKey)
     {
         // if software key material is available we can skip the costly hardware round trip
         if (!secretKey.getPGPSecretKey().isExternalKey())
         {
-            return super.getCryptoCallback();
+            return super.getCryptoCallback(privKey);
         }
         return getExternalKeyCryptoCallback();
     }

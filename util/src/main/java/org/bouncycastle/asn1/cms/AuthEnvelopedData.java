@@ -10,6 +10,7 @@ import org.bouncycastle.asn1.ASN1Set;
 import org.bouncycastle.asn1.ASN1TaggedObject;
 import org.bouncycastle.asn1.BERSequence;
 import org.bouncycastle.asn1.BERSet;
+import org.bouncycastle.asn1.BERTags;
 import org.bouncycastle.asn1.DERTaggedObject;
 import org.bouncycastle.asn1.DLSequence;
 
@@ -91,6 +92,11 @@ public class AuthEnvelopedData
     private AuthEnvelopedData(
         ASN1Sequence seq)
     {
+        if (seq.size() < 4)
+        {
+            throw new IllegalArgumentException("Bad sequence size: " + seq.size());
+        }
+
         int index = 0;
 
         // "It MUST be set to 0."
@@ -104,7 +110,7 @@ public class AuthEnvelopedData
         tmp = seq.getObjectAt(index++).toASN1Primitive();
         if (tmp instanceof ASN1TaggedObject)
         {
-            originatorInfo = OriginatorInfo.getInstance((ASN1TaggedObject)tmp, false);
+            originatorInfo = OriginatorInfo.getInstance(ASN1TaggedObject.getInstance(tmp, BERTags.CONTEXT_SPECIFIC, 0), false);
             tmp = seq.getObjectAt(index++).toASN1Primitive();
         }
 
@@ -118,10 +124,19 @@ public class AuthEnvelopedData
         tmp = seq.getObjectAt(index++).toASN1Primitive();
         authEncryptedContentInfo = EncryptedContentInfo.getInstance(tmp);
 
+        if (seq.size() <= index)
+        {
+            throw new IllegalArgumentException("Bad sequence size: " + seq.size());
+        }
+
         tmp = seq.getObjectAt(index++).toASN1Primitive();
         if (tmp instanceof ASN1TaggedObject)
         {
-            authAttrs = ASN1Set.getInstance((ASN1TaggedObject)tmp, false);
+            authAttrs = ASN1Set.getInstance(ASN1TaggedObject.getInstance(tmp, BERTags.CONTEXT_SPECIFIC, 1), false);
+            if (seq.size() <= index)
+            {
+                throw new IllegalArgumentException("Bad sequence size: " + seq.size());
+            }
             tmp = seq.getObjectAt(index++).toASN1Primitive();
         }
         else
@@ -141,8 +156,13 @@ public class AuthEnvelopedData
 
         if (seq.size() > index)
         {
-            tmp = seq.getObjectAt(index).toASN1Primitive();
-            unauthAttrs = ASN1Set.getInstance((ASN1TaggedObject)tmp, false);
+            tmp = seq.getObjectAt(index++).toASN1Primitive();
+            unauthAttrs = ASN1Set.getInstance(ASN1TaggedObject.getInstance(tmp, BERTags.CONTEXT_SPECIFIC, 2), false);
+        }
+
+        if (index != seq.size())
+        {
+            throw new IllegalArgumentException("unexpected element at position " + index);
         }
     }
 

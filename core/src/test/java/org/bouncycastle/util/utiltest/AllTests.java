@@ -18,10 +18,13 @@ public class AllTests
         TestSuite suite = new TestSuite("util tests");
         suite.addTestSuite(IPTest.class);
         suite.addTestSuite(BigIntegersTest.class);
+        suite.addTestSuite(IntegersTest.class);
+        suite.addTestSuite(LongsTest.class);
         suite.addTestSuite(ArraysTest.class);
         suite.addTestSuite(StringsTest.class);
         suite.addTestSuite(StreamsTest.class);
         suite.addTestSuite(AggregateRuntimeExceptionTest.class);
+        suite.addTestSuite(PackTest.class);
         return new BCTestSetup(suite);
     }
 

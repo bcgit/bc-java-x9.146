@@ -2,6 +2,7 @@ package org.bouncycastle.jsse.provider;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -9,6 +10,8 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 import java.util.Vector;
 
+import org.bouncycastle.jsse.BCSSLContext;
+import org.bouncycastle.jsse.BCSSLParameters;
 import org.bouncycastle.jsse.BCX509ExtendedKeyManager;
 import org.bouncycastle.jsse.BCX509ExtendedTrustManager;
 import org.bouncycastle.jsse.java.security.BCAlgorithmConstraints;
@@ -17,8 +20,10 @@ import org.bouncycastle.tls.ProtocolVersion;
 import org.bouncycastle.tls.SignatureAndHashAlgorithm;
 import org.bouncycastle.tls.TlsUtils;
 import org.bouncycastle.tls.crypto.impl.jcajce.JcaTlsCrypto;
+import org.bouncycastle.util.Properties;
 
 final class ContextData
+    implements BCSSLContext
 {
     private static final Set<BCCryptoPrimitive> TLS_CRYPTO_PRIMITIVES_BC = JsseUtils.KEY_AGREEMENT_CRYPTO_PRIMITIVES_BC;
 
@@ -36,11 +41,14 @@ final class ContextData
     private final ProvSSLSessionContext serverSessionContext;
     private final NamedGroupInfo.PerContext namedGroups;
     private final SignatureSchemeInfo.PerContext signatureSchemes;
+    private final ExtensionTypeInfo.PerContext extensionTypes;
     private final int maxHandshakeMessageSize;
     private final int handshakeTimeoutMillis;
     private final boolean serverEnableStatusRequest;
     private final OcspStapleCache ocspStapleCache;
     private final boolean defaultUseNamedGroupsOrder;
+    private final boolean clientEnableDelegatedTasks;
+    private final boolean serverEnableDelegatedTasks;
 
     ContextData(boolean fipsMode, JcaTlsCrypto crypto, BCX509ExtendedKeyManager x509KeyManager,
         BCX509ExtendedTrustManager x509TrustManager, Map<String, CipherSuiteInfo> supportedCipherSuites,
@@ -61,6 +69,11 @@ final class ContextData
         this.serverSessionContext = new ProvSSLSessionContext(this);
         this.namedGroups = NamedGroupInfo.createPerContext(fipsMode, crypto);
         this.signatureSchemes = SignatureSchemeInfo.createPerContext(fipsMode, crypto, namedGroups);
+        /*
+         * NOTE: read per context, like the named groups and signature schemes above. SunJSSE reads
+         * jdk.tls.client.disableExtensions and jdk.tls.server.disableExtensions once per class load.
+         */
+        this.extensionTypes = ExtensionTypeInfo.createPerContext();
         this.maxHandshakeMessageSize = PropertyUtils.getIntegerSystemProperty(
             "jdk.tls.maxHandshakeMessageSize", 32768, 1024, Integer.MAX_VALUE);
         this.handshakeTimeoutMillis = PropertyUtils.getIntegerSystemProperty(
@@ -80,7 +93,16 @@ final class ContextData
          * default in ProvSSLParameters; a value set on the connection's BCSSLParameters still wins.
          */
         this.defaultUseNamedGroupsOrder = PropertyUtils.getBooleanSystemProperty(
-            "org.bouncycastle.jsse.useNamedGroupsOrder", false);
+            Properties.JSSE_USE_NAMED_GROUPS_ORDER, false);
+        /*
+         * NOTE: also read per context (see above). Whether an SSLEngine from this context hands out
+         * handshake steps as delegated tasks (see ProvSSLEngine.getDelegatedTask) rather than running
+         * them inside wrap/unwrap, per role.
+         */
+        this.clientEnableDelegatedTasks = PropertyUtils.getBooleanSystemProperty(
+            Properties.JSSE_CLIENT_ENABLE_DELEGATED_TASKS, false);
+        this.serverEnableDelegatedTasks = PropertyUtils.getBooleanSystemProperty(
+            Properties.JSSE_SERVER_ENABLE_DELEGATED_TASKS, false);
     }
 
     int[] getActiveCipherSuites(JcaTlsCrypto crypto, ProvSSLParameters sslParameters,
@@ -211,6 +233,11 @@ final class ContextData
         return implGetDefaultProtocols(isClient).clone();
     }
 
+    public BCSSLParameters getDefaultParameters(boolean isClient)
+    {
+        return SSLParametersUtil.getParameters(getDefaultSSLParameters(isClient));
+    }
+
     ProvSSLParameters getDefaultSSLParameters(boolean isClient)
     {
         return new ProvSSLParameters(this, implGetDefaultCipherSuites(isClient), implGetDefaultProtocols(isClient));
@@ -256,6 +283,11 @@ final class ContextData
     boolean getDefaultUseNamedGroupsOrder()
     {
         return defaultUseNamedGroupsOrder;
+    }
+
+    boolean getEnableDelegatedTasks(boolean isClient)
+    {
+        return isClient ? clientEnableDelegatedTasks : serverEnableDelegatedTasks;
     }
 
     NamedGroupInfo.PerConnection getNamedGroupsClient(ProvSSLParameters sslParameters,
@@ -329,6 +361,11 @@ final class ContextData
         return JsseUtils.getKeysArray(supportedProtocols);
     }
 
+    public BCSSLParameters getSupportedParameters(boolean isClient)
+    {
+        return SSLParametersUtil.getParameters(getSupportedSSLParameters(isClient));
+    }
+
     ProvSSLParameters getSupportedSSLParameters(boolean isClient)
     {
         return new ProvSSLParameters(this, getSupportedCipherSuites(), getSupportedProtocols());
@@ -342,6 +379,28 @@ final class ContextData
     BCX509ExtendedTrustManager getX509TrustManager()
     {
         return x509TrustManager;
+    }
+
+    /**
+     * Whether the given extension type (see {@link org.bouncycastle.tls.ExtensionType}) was disabled by
+     * <code>jdk.tls.client.disableExtensions</code> (for a client) or
+     * <code>jdk.tls.server.disableExtensions</code> (for a server) when this context was initialised.
+     * Never true of an extension that cannot be disabled (see {@link ExtensionTypeInfo}).
+     */
+    boolean isExtensionDisabled(boolean isClient, int extensionType)
+    {
+        return extensionTypes.isDisabled(isClient, extensionType);
+    }
+
+    /**
+     * Removes the extensions disabled for the given role (see {@link #isExtensionDisabled}) from a
+     * table of extension data keyed by extension type.
+     *
+     * @param extensions the table to remove from (may be null, for a message without extensions).
+     */
+    void removeDisabledExtensions(boolean isClient, Hashtable<Integer, byte[]> extensions)
+    {
+        extensionTypes.removeDisabled(isClient, extensions);
     }
 
     boolean isFipsMode()

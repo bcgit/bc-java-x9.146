@@ -87,7 +87,6 @@ configure(allprojects.findAll {it.name != 'bom'}) {
             check('ConstantOverflow', net.ltgt.gradle.errorprone.CheckSeverity.OFF)
             check('EqualsHashCode', net.ltgt.gradle.errorprone.CheckSeverity.OFF)
             check('EqualsNull', net.ltgt.gradle.errorprone.CheckSeverity.OFF)
-            check('HashtableContains', net.ltgt.gradle.errorprone.CheckSeverity.OFF)
             check('ReturnValueIgnored', net.ltgt.gradle.errorprone.CheckSeverity.OFF)
             check('SelfEquals', net.ltgt.gradle.errorprone.CheckSeverity.OFF)
 
@@ -262,13 +261,13 @@ configure(subprojects.findAll {it.name != 'bom'}) {
 
     dependencies {
         checkstyle files("$rootDir/config/checkstyle/lib/methodchecker-1.0.0.jar")
-        checkstyle 'com.puppycrawl.tools:checkstyle:9.0'
-        errorprone "com.google.errorprone:error_prone_core:2.43.0"
+        checkstyle 'com.puppycrawl.tools:checkstyle:14.0.0'
+        errorprone "com.google.errorprone:error_prone_core:2.50.0"
     }
 
     checkstyle {
         configFile = file("$rootDir/config/checkstyle/checkstyle.xml");
-        toolVersion = '9.0'; // your choice here
+        toolVersion = '14.0.0'; // your choice here
         sourceSets = [project.sourceSets.main]
     }
 
@@ -316,7 +315,7 @@ configure(subprojects.findAll {it.name != 'bom'}) {
             junitXml.outputLocation = layout.buildDirectory.dir("test-results")
         }
 
-        // The PKCS#12 keystore writes with a 600,000 iteration PBE by default, and BCFKS
+        // The PKCS#12 keystore writes with a 300,000 iteration PBE by default, and BCFKS
         // with a 51,200 iteration PBKDF2-HMAC-SHA512, which is several seconds per store and
         // dominates the wall time of any suite that touches a keystore. The tests are not
         // measuring the KDF, so write cheap files here. Runs after testFull's
@@ -343,7 +342,7 @@ test.dependsOn([':core:test', ':prov:test', ':prov:test11', ':prov:test15', ':pr
 // same packages), so it ships alongside the others here but is deliberately absent from the BOM:
 // resolving both onto one class path would be a duplicate-class mess, and the choice between them
 // is one a consumer has to make deliberately. See tls-klog/build.gradle.
-def distModules = ['core', 'util', 'prov', 'pkix', 'pg', 'tls', 'tls-klog', 'mls', 'mail', 'jmail']
+def distModules = ['core', 'util', 'prov', 'pkix', 'pg', 'pgsc', 'tls', 'tls-klog', 'mls', 'mail', 'jmail']
 
 distModules.each { evaluationDependsOn(":$it") }
 
@@ -444,4 +443,13 @@ androidApiConfig.each { moduleName, cfg ->
         target.ext.androidAllowedRefs = cfg.allowed
         target.apply from: rootProject.file('gradle/animalsniffer.gradle')
     }
+}
+
+// Multi-release jar consistency gate - see gradle/multirelease.gradle (github #2448). Every
+// distributed jar is checked together with the sibling BC jars it depends on; one with no
+// META-INF/versions entries passes trivially. Applied to the root as well for the standalone
+// multiReleaseCheckJar task (-PmrJar / -PmrClasspath) that checks arbitrary, e.g. published, jars.
+apply from: rootProject.file('gradle/multirelease.gradle')
+distModules.each { name ->
+    project(":${name}").apply from: rootProject.file('gradle/multirelease.gradle')
 }

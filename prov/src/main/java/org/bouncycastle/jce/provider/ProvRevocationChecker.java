@@ -135,7 +135,7 @@ class ProvRevocationChecker
         {
             try
             {
-                crlChecker.check(certificate);
+                checkCRLs(certificate);
             }
             catch (RecoverableCertPathValidatorException e)
             {
@@ -157,15 +157,51 @@ class ProvRevocationChecker
             }
             catch (RecoverableCertPathValidatorException e)
             {
-                if (!hasOption(Option.NO_FALLBACK))
-                {
-                    crlChecker.check(certificate);
-                }
-                else
+                if (hasOption(Option.NO_FALLBACK))
                 {
                     throw e;
                 }
+                if (!e.isReportedOverFallback())
+                {
+                    checkCRLs(certificate);
+                }
+                else
+                {
+                    try
+                    {
+                        checkCRLs(certificate);
+                    }
+                    catch (CertPathValidatorException x)
+                    {
+                        // a revocation is an answer; anything else leaves the OCSP failure as what went wrong
+                        if (x.getReason() == CertPathValidatorException.BasicReason.REVOKED)
+                        {
+                            throw x;
+                        }
+                        e.addSuppressed(x);
+                        throw e;
+                    }
+                }
             }
+        }
+    }
+
+    private void checkCRLs(Certificate certificate)
+        throws CertPathValidatorException
+    {
+        try
+        {
+            crlChecker.check(certificate);
+        }
+        catch (CertPathValidatorException e)
+        {
+            // the CRL checker is shared with the pre-Java 7 builds, so the reason is applied here.
+            if (e.getCause() instanceof AnnotatedRevocationException)
+            {
+                throw new CertPathValidatorException(e.getMessage(), e.getCause(), e.getCertPath(), e.getIndex(),
+                    CertPathValidatorException.BasicReason.REVOKED);
+            }
+            throw e;
         }
     }
 

@@ -23,12 +23,10 @@ import java.util.Date;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Set;
 
 import javax.security.auth.x500.X500Principal;
 
-import org.bouncycastle.asn1.ASN1BitString;
 import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.ASN1InputStream;
@@ -36,10 +34,8 @@ import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.ASN1Primitive;
-import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.asn1.util.ASN1Dump;
 import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.CRLDistPoint;
 import org.bouncycastle.asn1.x509.CRLNumber;
 import org.bouncycastle.asn1.x509.CertificateList;
@@ -48,7 +44,6 @@ import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.asn1.x509.IssuingDistributionPoint;
 import org.bouncycastle.asn1.x509.TBSCertList;
 import org.bouncycastle.asn1.x509.Time;
-import org.bouncycastle.jcajce.CompositePublicKey;
 import org.bouncycastle.jcajce.io.OutputStreamFactory;
 import org.bouncycastle.jcajce.provider.util.SecurityExceptions;
 import org.bouncycastle.jcajce.util.JcaJceHelper;
@@ -238,117 +233,26 @@ abstract class X509CRLImpl
             throw new CRLException("Signature algorithm on CertificateList does not match TBSCertList.");
         }
 
-        if (key instanceof CompositePublicKey && X509SignatureUtil.isCompositeAlgorithm(c.getSignatureAlgorithm()))
+        if (X509SignatureUtil.isCompositeAlgorithm(c.getSignatureAlgorithm()))
         {
-            List<PublicKey> pubKeys = ((CompositePublicKey)key).getPublicKeys();
-            ASN1Sequence keySeq = ASN1Sequence.getInstance(c.getSignatureAlgorithm().getParameters());
-            ASN1Sequence sigSeq = ASN1Sequence.getInstance(c.getSignature().getOctets());
-
-            boolean success = false;
-            for (int i = 0; i != pubKeys.size(); i++)
-            {
-                if (pubKeys.get(i) == null)
-                {
-                    continue;
-                }
-
-                AlgorithmIdentifier sigAlg = AlgorithmIdentifier.getInstance(keySeq.getObjectAt(i));
-                String sigName = X509SignatureUtil.getSignatureName(sigAlg);
-
-                Signature signature = sigCreator.createSignature(sigName);
-
-                SignatureException sigExc = null;
-
-                try
-                {
-                    checkSignature(
-                        (PublicKey)pubKeys.get(i), signature,
-                        sigAlg.getParameters(),
-                        ASN1BitString.getInstance(sigSeq.getObjectAt(i)).getOctets());
-                    success = true;
-                }
-                catch (SignatureException e)
-                {
-                    sigExc = e;
-                }
-
-                if (sigExc != null)
-                {
-                    throw sigExc;
-                }
-            }
-
-            if (!success)
-            {
-                throw new InvalidKeyException("no matching key found");
-            }
+            throw new NoSuchAlgorithmException("legacy composite signature algorithm not supported");
         }
-        else if (X509SignatureUtil.isCompositeAlgorithm(c.getSignatureAlgorithm()))
+
+        Signature sig = sigCreator.createSignature(getSigAlgName());
+
+        if (sigAlgParams == null)
         {
-            ASN1Sequence keySeq = ASN1Sequence.getInstance(c.getSignatureAlgorithm().getParameters());
-            ASN1Sequence sigSeq = ASN1Sequence.getInstance(c.getSignature().getOctets());
-
-            boolean success = false;
-            for (int i = 0; i != sigSeq.size(); i++)
-            {
-                AlgorithmIdentifier sigAlg = AlgorithmIdentifier.getInstance(keySeq.getObjectAt(i));
-                String sigName = X509SignatureUtil.getSignatureName(sigAlg);
-
-                SignatureException sigExc = null;
-
-                try
-                {
-                    Signature signature = sigCreator.createSignature(sigName);
-
-                    checkSignature(
-                        key, signature,
-                        sigAlg.getParameters(),
-                        ASN1BitString.getInstance(sigSeq.getObjectAt(i)).getOctets());
-
-                    success = true;
-                }
-                catch (InvalidKeyException e)
-                {
-                    // ignore
-                }
-                catch (NoSuchAlgorithmException e)
-                {
-                    // ignore
-                }
-                catch (SignatureException e)
-                {
-                    sigExc = e;
-                }
-
-                if (sigExc != null)
-                {
-                    throw sigExc;
-                }
-            }
-
-            if (!success)
-            {
-                throw new InvalidKeyException("no matching key found");
-            }
+            checkSignature(key, sig, null, this.getSignature());
         }
         else
         {
-            Signature sig = sigCreator.createSignature(getSigAlgName());
-
-            if (sigAlgParams == null)
+            try
             {
-                checkSignature(key, sig, null, this.getSignature());
+                checkSignature(key, sig, ASN1Primitive.fromByteArray(sigAlgParams), this.getSignature());
             }
-            else
+            catch (IOException e)
             {
-                try
-                {
-                    checkSignature(key, sig, ASN1Primitive.fromByteArray(sigAlgParams), this.getSignature());
-                }
-                catch (IOException e)
-                {
-                    throw new SignatureException("cannot decode signature parameters: " + e.getMessage());
-                }
+                throw new SignatureException("cannot decode signature parameters: " + e.getMessage());
             }
         }
     }
@@ -419,38 +323,56 @@ abstract class X509CRLImpl
         return null == nextUpdate ? null : nextUpdate.getDate();
     }
 
-    private Set loadCRLEntries()
-    {
-        Set entrySet = new HashSet();
-        Enumeration certs = c.getRevokedCertificateEnumeration();
-
-        X500Name previousCertificateIssuer = null; // the issuer
-        while (certs.hasMoreElements())
-        {
-            TBSCertList.CRLEntry entry = (TBSCertList.CRLEntry)certs.nextElement();
-            X509CRLEntryObject crlEntry = new X509CRLEntryObject(entry, isIndirect, previousCertificateIssuer);
-            entrySet.add(crlEntry);
-            previousCertificateIssuer = X509CRLEntryObject.loadCertificateIssuer(entry, isIndirect, previousCertificateIssuer);
-        }
-
-        return entrySet;
-    }
-
+    // returns the first entry with the serial number whatever its issuer - the cert path validators rely on that.
     public X509CRLEntry getRevokedCertificate(BigInteger serialNumber)
     {
         Enumeration certs = c.getRevokedCertificateEnumeration();
 
-        X500Name previousCertificateIssuer = null; // the issuer
+        X500Name certificateIssuer = null; // null means the CRL issuer
         while (certs.hasMoreElements())
         {
             TBSCertList.CRLEntry entry = (TBSCertList.CRLEntry)certs.nextElement();
+            certificateIssuer = X509CRLEntryObject.loadCertificateIssuer(entry, isIndirect, certificateIssuer);
 
             if (entry.getUserCertificate().hasValue(serialNumber))
             {
-                return new X509CRLEntryObject(entry, isIndirect, previousCertificateIssuer);
+                return new X509CRLEntryObject(entry, certificateIssuer);
             }
+        }
 
-            previousCertificateIssuer = X509CRLEntryObject.loadCertificateIssuer(entry, isIndirect, previousCertificateIssuer);
+        return null;
+    }
+
+    /**
+     * Return the entry for the given certificate, matching its issuer as well as its serial number:
+     * an indirect CRL (RFC 5280 sec. 5.2.5) lists certificates from more than one issuer and a serial
+     * number is only unique within its issuer, so the entry cannot be located by serial number alone.
+     */
+    public X509CRLEntry getRevokedCertificate(X509Certificate certificate)
+    {
+        BigInteger serialNumber = certificate.getSerialNumber();
+        X500Name issuer = X500Name.getInstance(certificate.getIssuerX500Principal().getEncoded());
+
+        // not super.getRevokedCertificate(X509Certificate), which only exists from Java 7.
+        if (!isIndirect)
+        {
+            return issuer.equals(c.getIssuer()) ? getRevokedCertificate(serialNumber) : null;
+        }
+
+        Enumeration certs = c.getRevokedCertificateEnumeration();
+
+        X500Name certificateIssuer = null; // null means the CRL issuer
+        while (certs.hasMoreElements())
+        {
+            TBSCertList.CRLEntry entry = (TBSCertList.CRLEntry)certs.nextElement();
+            certificateIssuer = X509CRLEntryObject.loadCertificateIssuer(entry, isIndirect, certificateIssuer);
+
+            // a serial number is only unique within its issuer, so another issuer's entry is not this one.
+            if (entry.getUserCertificate().hasValue(serialNumber) &&
+                issuer.equals(certificateIssuer == null ? c.getIssuer() : certificateIssuer))
+            {
+                return new X509CRLEntryObject(entry, certificateIssuer);
+            }
         }
 
         return null;
@@ -458,14 +380,23 @@ abstract class X509CRLImpl
 
     public Set getRevokedCertificates()
     {
-        Set entrySet = loadCRLEntries();
-
-        if (!entrySet.isEmpty())
+        Enumeration certs = c.getRevokedCertificateEnumeration();
+        if (!certs.hasMoreElements())
         {
-            return Collections.unmodifiableSet(entrySet);
+            return null;
         }
 
-        return null;
+        Set entrySet = new HashSet();
+        X500Name certificateIssuer = null; // null means the CRL issuer
+        do
+        {
+            TBSCertList.CRLEntry entry = (TBSCertList.CRLEntry)certs.nextElement();
+            certificateIssuer = X509CRLEntryObject.loadCertificateIssuer(entry, isIndirect, certificateIssuer);
+            entrySet.add(new X509CRLEntryObject(entry, certificateIssuer));
+        }
+        while (certs.hasMoreElements());
+
+        return Collections.unmodifiableSet(entrySet);
     }
 
     public byte[] getTBSCertList()
@@ -627,52 +558,59 @@ abstract class X509CRLImpl
             throw new IllegalArgumentException("X.509 CRL used with non X.509 Cert");
         }
 
-        Enumeration certs = c.getRevokedCertificateEnumeration();
+        Enumeration revokedCerts = c.getRevokedCertificateEnumeration();
 
-        X500Name caName = c.getIssuer();
-
-        if (certs.hasMoreElements())
+        if (revokedCerts.hasMoreElements())
         {
-            BigInteger serial = ((X509Certificate)cert).getSerialNumber();
+            BigInteger serial;
+            X500Name issuer;
 
-            while (certs.hasMoreElements())
+            if (cert instanceof X509Certificate)
             {
-                TBSCertList.CRLEntry entry = TBSCertList.CRLEntry.getInstance(certs.nextElement());
+                X509Certificate x509Cert = (X509Certificate)cert;
 
-                caName = X509CRLEntryObject.loadCertificateIssuer(entry, isIndirect, caName);
-                if (caName == null)
+                serial = x509Cert.getSerialNumber();
+                issuer = X500Name.getInstance(x509Cert.getIssuerX500Principal().getEncoded());
+            }
+            else
+            {
+                // an "X.509" type does not make it an X509Certificate, so both come from the encoding.
+                org.bouncycastle.asn1.x509.Certificate certStruct;
+                try
                 {
-                    caName = c.getIssuer(); // an entry with no certificate issuer of its own is the CRL issuer's
+                    certStruct = org.bouncycastle.asn1.x509.Certificate.getInstance(cert.getEncoded());
+                }
+                catch (CertificateEncodingException e)
+                {
+                    throw Exceptions.illegalArgumentException("Cannot process certificate", e);
                 }
 
-                if (entry.getUserCertificate().hasValue(serial))
+                serial = certStruct.getSerialNumber().getValue();
+                issuer = certStruct.getIssuer();
+            }
+
+            boolean issuedByCRLIssuer = issuer.equals(c.getIssuer());
+            if (!isIndirect && !issuedByCRLIssuer)
+            {
+                return false;
+            }
+
+            X500Name certificateIssuer = null; // null means the CRL issuer
+
+            do
+            {
+                TBSCertList.CRLEntry entry = TBSCertList.CRLEntry.getInstance(revokedCerts.nextElement());
+
+                certificateIssuer = X509CRLEntryObject.loadCertificateIssuer(entry, isIndirect, certificateIssuer);
+
+                // a serial number is only unique within its issuer, so another issuer's entry is not this one.
+                if (entry.getUserCertificate().hasValue(serial) &&
+                    (certificateIssuer == null ? issuedByCRLIssuer : issuer.equals(certificateIssuer)))
                 {
-                    X500Name issuer;
-
-                    if (cert instanceof X509Certificate)
-                    {
-                        issuer = X500Name.getInstance(((X509Certificate)cert).getIssuerX500Principal().getEncoded());
-                    }
-                    else
-                    {
-                        try
-                        {
-                            issuer = org.bouncycastle.asn1.x509.Certificate.getInstance(cert.getEncoded()).getIssuer();
-                        }
-                        catch (CertificateEncodingException e)
-                        {
-                            throw Exceptions.illegalArgumentException("Cannot process certificate", e);
-                        }
-                    }
-
-                    if (!caName.equals(issuer))
-                    {
-                        return false;
-                    }
-
                     return true;
                 }
             }
+            while (revokedCerts.hasMoreElements());
         }
 
         return false;

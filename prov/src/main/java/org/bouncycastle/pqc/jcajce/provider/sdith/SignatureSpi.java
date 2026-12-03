@@ -11,16 +11,17 @@ import java.security.spec.AlgorithmParameterSpec;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.crypto.CipherParameters;
 import org.bouncycastle.crypto.params.ParametersWithRandom;
+import org.bouncycastle.jcajce.provider.asymmetric.util.BaseInitRandomSignature;
+import org.bouncycastle.jcajce.provider.util.SecurityExceptions;
 import org.bouncycastle.pqc.crypto.sdith.SDitHParameters;
 import org.bouncycastle.pqc.crypto.sdith.SDitHSigner;
 import org.bouncycastle.util.Strings;
 
 public class SignatureSpi
-    extends java.security.Signature
+    extends BaseInitRandomSignature
 {
     private final ByteArrayOutputStream bOut;
     private final SDitHSigner signer;
-    private SecureRandom random;
     private final SDitHParameters parameters;
 
     protected SignatureSpi(SDitHSigner signer)
@@ -44,6 +45,8 @@ public class SignatureSpi
     protected void engineInitVerify(PublicKey publicKey)
         throws InvalidKeyException
     {
+        bOut.reset();
+
         if (!(publicKey instanceof BCSDitHPublicKey))
         {
             try
@@ -52,7 +55,7 @@ public class SignatureSpi
             }
             catch (Exception e)
             {
-                throw new InvalidKeyException("unknown public key passed to SDitH: " + e.getMessage());
+                throw SecurityExceptions.invalidKeyException("unknown public key passed to SDitH: " + e.getMessage(), e);
             }
         }
 
@@ -70,16 +73,11 @@ public class SignatureSpi
         signer.init(false, key.getKeyParams());
     }
 
-    protected void engineInitSign(PrivateKey privateKey, SecureRandom random)
+    protected void signInit(PrivateKey privateKey, SecureRandom random)
         throws InvalidKeyException
     {
-        this.random = random;
-        engineInitSign(privateKey);
-    }
+        bOut.reset();
 
-    protected void engineInitSign(PrivateKey privateKey)
-        throws InvalidKeyException
-    {
         if (privateKey instanceof BCSDitHPrivateKey)
         {
             BCSDitHPrivateKey key = (BCSDitHPrivateKey) privateKey;
@@ -132,7 +130,7 @@ public class SignatureSpi
         }
         catch (Exception e)
         {
-            throw new SignatureException(e.toString());
+            throw SecurityExceptions.signatureException(e.toString(), e);
         }
     }
 

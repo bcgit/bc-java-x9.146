@@ -1,10 +1,12 @@
 package org.bouncycastle.asn1.ocsp;
 
+import org.bouncycastle.asn1.ASN1BitString;
 import org.bouncycastle.asn1.ASN1EncodableVector;
 import org.bouncycastle.asn1.ASN1Object;
 import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.asn1.ASN1TaggedObject;
+import org.bouncycastle.asn1.BERTags;
 import org.bouncycastle.asn1.DERBitString;
 import org.bouncycastle.asn1.DERSequence;
 import org.bouncycastle.asn1.DERTaggedObject;
@@ -38,18 +40,18 @@ public class Signature
     private Signature(
         ASN1Sequence    seq)
     {
-        if (seq.size() < 2)
+        if (seq.size() < 2 || seq.size() > 3)
         {
             throw new IllegalArgumentException("Bad sequence size: " + seq.size());
         }
 
         signatureAlgorithm  = AlgorithmIdentifier.getInstance(seq.getObjectAt(0));
-        signature = (DERBitString)seq.getObjectAt(1);
+        signature = DERBitString.convert(ASN1BitString.getInstance(seq.getObjectAt(1)));
 
         if (seq.size() == 3)
         {
             certs = ASN1Sequence.getInstance(
-                                (ASN1TaggedObject)seq.getObjectAt(2), true);
+                                ASN1TaggedObject.getInstance(seq.getObjectAt(2), BERTags.CONTEXT_SPECIFIC, 0), true);
         }
     }
 

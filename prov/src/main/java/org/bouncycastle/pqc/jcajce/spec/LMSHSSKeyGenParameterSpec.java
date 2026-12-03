@@ -1,12 +1,13 @@
 package org.bouncycastle.pqc.jcajce.spec;
 
-import java.security.spec.AlgorithmParameterSpec;
-
 /**
  * ParameterSpec for keys using the LMS Hierarchical Signature System (HSS).
+ *
+ * @deprecated use {@link org.bouncycastle.jcajce.spec.LMSHSSKeyGenParameterSpec} instead.
  */
+@Deprecated
 public class LMSHSSKeyGenParameterSpec
-    implements AlgorithmParameterSpec
+    extends org.bouncycastle.jcajce.spec.LMSHSSKeyGenParameterSpec
 {
     private final LMSKeyGenParameterSpec[] specs;
 
@@ -17,10 +18,7 @@ public class LMSHSSKeyGenParameterSpec
      */
     public LMSHSSKeyGenParameterSpec(LMSKeyGenParameterSpec... specs)
     {
-        if (specs.length == 0)
-        {
-            throw new IllegalArgumentException("at least one LMSKeyGenParameterSpec required");
-        }
+        super(specs);
 
         this.specs = specs.clone();
     }

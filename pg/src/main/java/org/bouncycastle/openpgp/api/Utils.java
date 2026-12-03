@@ -67,6 +67,14 @@ class Utils
         return PGPPublicKey.addCertification(publicPrimaryKey, userId, uidSig);
     }
 
+    static PGPPublicKey injectCertification(byte[] rawUserId, PGPPublicKey publicPrimaryKey, PGPSignatureGenerator uidSigGen)
+        throws PGPException
+    {
+        // Inject UID and signature into the certificate, over the user-id's bytes as they are
+        PGPSignature uidSig = uidSigGen.generateCertification(rawUserId, publicPrimaryKey);
+        return PGPPublicKey.addCertification(publicPrimaryKey, rawUserId, uidSig);
+    }
+
     public interface HashedSubpacketsOperation
     {
         void operate(PGPSignatureSubpacketGenerator hashedSubpackets)
@@ -88,6 +96,16 @@ class Utils
             publicKey);
         sigGen.init(parameters.getSignatureType(), privateKey);
 
+        return applyDefaultSubpackets(publicKey, parameters, date, operation, sigGen);
+    }
+
+    static PGPSignatureGenerator applyDefaultSubpackets(PGPPublicKey publicKey,
+                                                        SignatureParameters parameters,
+                                                        Date date,
+                                                        HashedSubpacketsOperation operation,
+                                                        PGPSignatureGenerator sigGen)
+            throws PGPException
+    {
         final PGPSignatureSubpacketGenerator hashedSubpackets = new PGPSignatureSubpacketGenerator();
         hashedSubpackets.setIssuerFingerprint(true, publicKey);
         if (date != null)

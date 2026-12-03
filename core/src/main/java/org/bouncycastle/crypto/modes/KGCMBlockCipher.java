@@ -29,6 +29,12 @@ import org.bouncycastle.util.Pack;
  * only and has <b>not</b> been confirmed against an independent conformant DSTU 7624 implementation.
  * See github #287.
  * </p>
+ * <p>
+ * As DSTU 7624:2014 sec. 12.1 requires, at least one of the associated text and the data must be
+ * non-empty: with both empty the tag would be E_K(0), which is the GHASH key. doFinal rejects that
+ * case with a {@link DataLengthException} when encrypting and an {@link InvalidCipherTextException}
+ * when decrypting.
+ * </p>
  */
 public class KGCMBlockCipher
     implements AEADBlockCipher
@@ -56,6 +62,8 @@ public class KGCMBlockCipher
     private byte[] macBlock;
     private byte[] nonce;
     private byte[] lastKey;
+    // set once an encryption has used the current key and nonce, cleared only by init
+    private boolean nonceUsed;
 
     private KGCMMultiplier multiplier;
     private long[] b;
@@ -85,6 +93,12 @@ public class KGCMBlockCipher
     {
         this.forEncryption = forEncryption;
 
+        // A re-init must behave like a fresh cipher: drop any data buffered by an abandoned or failed
+        // operation and the GHASH accumulator it may have been folded into.
+        data.reset();
+        associatedText.reset();
+        Arrays.fill(b, 0L);
+
         KeyParameter keyParameter = null;
         byte[] newNonce;
         if (params instanceof AEADParameters)
@@ -99,7 +113,6 @@ public class KGCMBlockCipher
 
             newNonce = aeadParameters.getNonce();
             initialAssociatedText = aeadParameters.getAssociatedText();
-            associatedText.reset();
             macSize = macSizeInBits / 8;
             keyParameter = aeadParameters.getKey();
 
@@ -114,7 +127,6 @@ public class KGCMBlockCipher
 
             newNonce = withIV.getIV();
             initialAssociatedText = null;
-            associatedText.reset();
             macSize = blockSize; // Set default mac size
 
             CipherParameters innerParameters = withIV.getParameters();
@@ -133,7 +145,11 @@ public class KGCMBlockCipher
             throw new IllegalArgumentException("invalid parameters passed to KGCM");
         }
 
-        // TODO Nonce length validation?
+        // The nonce is zero-extended to one block; a longer one would otherwise be silently truncated.
+        if (newNonce.length > blockSize)
+        {
+            throw new IllegalArgumentException("KGCM nonce must be at most " + blockSize + " bytes");
+        }
         if (newNonce.length < blockSize)
         {
             byte[] tmp = new byte[blockSize];
@@ -143,7 +159,7 @@ public class KGCMBlockCipher
 
         // Encrypting twice with the same key and nonce is catastrophic for any GCM-family mode
         // (it leaks the authentication key and the XOR of the plaintexts). Reject it on re-init,
-        // mirroring GCMBlockCipher. reset()-based reuse is unaffected (it does not re-init).
+        // mirroring GCMBlockCipher. Reuse without a new init is refused separately (nonceUsed).
         if (forEncryption)
         {
             // NOTE: Nonces compared _after_ zero-extension to blockSize
@@ -167,9 +183,15 @@ public class KGCMBlockCipher
         }
 
         this.macBlock = new byte[blockSize];
+        // A null key re-uses the key from the previous init; the CTR engine keys the shared block
+        // cipher itself, so the second init is only there to reset its state.
         ctrEngine.init(true, new ParametersWithIV(keyParameter, this.nonce));
-        // TODO Surely it's redundant to init ctrEngine's inner BlockCipher??
-        engine.init(true, keyParameter);
+        if (keyParameter != null)
+        {
+            engine.init(true, keyParameter);
+        }
+
+        nonceUsed = false;
     }
 
     public String getAlgorithmName()
@@ -232,13 +254,48 @@ public class KGCMBlockCipher
         return 0;
     }
 
+    private void checkNonceUnused()
+    {
+        if (forEncryption && nonceUsed)
+        {
+            throw new IllegalStateException("KGCM cipher cannot be reused for encryption");
+        }
+    }
+
     public int doFinal(byte[] out, int outOff)
         throws IllegalStateException, InvalidCipherTextException
     {
+        checkNonceUnused();
+
         int len = data.size();
         if (!forEncryption && len < macSize)
         {
+            reset();
             throw new InvalidCipherTextException("data too short");
+        }
+
+        // DSTU 7624:2014 sec. 12.1 requires |O| + |M| >= 1: with both empty the tag is E_K(0), the GHASH key.
+        if (associatedText.size() == 0 && len == (forEncryption ? 0 : macSize))
+        {
+            reset();
+            if (forEncryption)
+            {
+                throw new DataLengthException("KGCM requires associated text or data, both are empty");
+            }
+            throw new InvalidCipherTextException("KGCM requires associated text or data, both are empty");
+        }
+
+        // Check the output buffer before anything is folded into the GHASH accumulator, so a caller
+        // can retry with a large enough buffer and still get the right tag.
+        int ctLen = forEncryption ? len : len - macSize;
+        if (out.length - outOff < ctLen + (forEncryption ? macSize : 0))
+        {
+            throw new OutputLengthException("Output buffer too short");
+        }
+
+        if (forEncryption)
+        {
+            nonceUsed = true;
         }
 
         // TODO Total blocks restriction in GCM mode (extend limit naturally for larger block sizes?)
@@ -264,11 +321,6 @@ public class KGCMBlockCipher
         int resultLen;
         if (forEncryption)
         {
-            if (out.length - outOff - macSize < len)
-            {
-                throw new OutputLengthException("Output buffer too short");
-            }
-
             resultLen = ctrEngine.processBytes(data.getBuffer(), 0, len, out, outOff);
             resultLen += ctrEngine.doFinal(out, outOff + resultLen);
 
@@ -287,12 +339,6 @@ public class KGCMBlockCipher
         }
         else
         {
-            int ctLen = len - macSize;
-            if (out.length - outOff < ctLen)
-            {
-                throw new OutputLengthException("Output buffer too short");
-            }
-
             // KGCM authenticates the ciphertext, so verify the tag BEFORE decrypting: a forged
             // ciphertext is rejected without ever writing unverified CTR plaintext to the caller's
             // output buffer (matches CCMBlockCipher / GCMSIVBlockCipher).
@@ -311,6 +357,9 @@ public class KGCMBlockCipher
 
             if (!Arrays.constantTimeAreEqual(mac, calculatedMac))
             {
+                // getMac() must not return the expected tag: it is a valid tag for the rejected input
+                Arrays.clear(macBlock);
+                reset();
                 throw new InvalidCipherTextException("mac verification failed");
             }
 

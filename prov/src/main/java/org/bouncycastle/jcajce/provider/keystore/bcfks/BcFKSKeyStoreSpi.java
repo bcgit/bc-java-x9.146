@@ -35,6 +35,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.crypto.BadPaddingException;
 import javax.crypto.Cipher;
@@ -45,6 +46,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.interfaces.PBEKey;
 import javax.crypto.spec.SecretKeySpec;
+import javax.security.auth.Destroyable;
 
 import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1Encoding;
@@ -218,13 +220,17 @@ class BcFKSKeyStoreSpi
                 EncryptedPrivateKeyData encPrivData = EncryptedPrivateKeyData.getInstance(ent.getData());
                 EncryptedPrivateKeyInfo encInfo = EncryptedPrivateKeyInfo.getInstance(encPrivData.getEncryptedPrivateKeyInfo());
 
+                byte[] data = null;
+                byte[] pkcs8 = null;
                 try
                 {
-                    PrivateKeyInfo pInfo = PrivateKeyInfo.getInstance(decryptData("PRIVATE_KEY_ENCRYPTION", encInfo.getEncryptionAlgorithm(), password, encInfo.getEncryptedData()));
+                    data = decryptData("PRIVATE_KEY_ENCRYPTION", encInfo.getEncryptionAlgorithm(), password, encInfo.getEncryptedData());
+                    PrivateKeyInfo pInfo = PrivateKeyInfo.getInstance(data);
 
                     KeyFactory kFact = helper.createKeyFactory(getPublicKeyAlg(pInfo.getPrivateKeyAlgorithm().getAlgorithm()));
 
-                    PrivateKey privateKey = kFact.generatePrivate(new PKCS8EncodedKeySpec(pInfo.getEncoded()));
+                    pkcs8 = pInfo.getEncoded();
+                    PrivateKey privateKey = kFact.generatePrivate(new PKCS8EncodedKeySpec(pkcs8));
 
                     // check that the key pair and the certificate public key are consistent
                     // TODO: new ConsistentKeyPair(engineGetCertificate(alias).getPublicKey(), privateKey);
@@ -237,41 +243,69 @@ class BcFKSKeyStoreSpi
                 {
                     throw SecurityExceptions.unrecoverableKeyException("BCFKS KeyStore unable to recover private key (" + alias + "): " + e.getMessage(), e);
                 }
+                finally
+                {
+                    Arrays.clear(data);
+                    Arrays.clear(pkcs8);
+                }
             }
             else if (ent.getType().equals(SECRET_KEY) || ent.getType().equals(PROTECTED_SECRET_KEY))
             {
                 EncryptedSecretKeyData encKeyData = EncryptedSecretKeyData.getInstance(ent.getData());
 
+                byte[] data = null;
+                byte[] keyBytes = null;
                 try
                 {
-                    SecretKeyData keyData = SecretKeyData.getInstance(decryptData("SECRET_KEY_ENCRYPTION", encKeyData.getKeyEncryptionAlgorithm(), password, encKeyData.getEncryptedKeyData()));
+                    data = decryptData("SECRET_KEY_ENCRYPTION", encKeyData.getKeyEncryptionAlgorithm(), password, encKeyData.getEncryptedKeyData());
+                    SecretKeyData keyData = SecretKeyData.getInstance(data);
                     SecretKeyFactory kFact = helper.createSecretKeyFactory(keyData.getKeyAlgorithm().getId());
 
-                    return kFact.generateSecret(new SecretKeySpec(keyData.getKeyBytes(), keyData.getKeyAlgorithm().getId()));
+                    keyBytes = keyData.getKeyBytes();
+                    return kFact.generateSecret(new SecretKeySpec(keyBytes, keyData.getKeyAlgorithm().getId()));
                 }
                 catch (Exception e)
                 {
                     throw SecurityExceptions.unrecoverableKeyException("BCFKS KeyStore unable to recover secret key (" + alias + "): " + e.getMessage(), e);
+                }
+                finally
+                {
+                    Arrays.clear(data);
+                    Arrays.clear(keyBytes);
                 }
             }
             else if (ent.getType().equals(PBKDF_KEY))
             {
                 EncryptedSecretKeyData encKeyData = EncryptedSecretKeyData.getInstance(ent.getData());
 
+                byte[] data = null;
+                byte[] pbePassword = null;
+                byte[] pbeEncoding = null;
                 try
                 {
-                    PbkdKeyData keyData = PbkdKeyData.getInstance(decryptData("SECRET_KEY_ENCRYPTION", encKeyData.getKeyEncryptionAlgorithm(), password, encKeyData.getEncryptedKeyData()));
+                    data = decryptData("SECRET_KEY_ENCRYPTION", encKeyData.getKeyEncryptionAlgorithm(), password, encKeyData.getEncryptedKeyData());
+                    PbkdKeyData keyData = PbkdKeyData.getInstance(data);
 
+                    pbePassword = keyData.getPassword();
+                    pbeEncoding = keyData.getKeyEncoding();
+
+                    // RecoveredPBEKey keeps the password characters and clones the encoding
                     return new RecoveredPBEKey(
                         keyData.getKeyAlgorithm(),
-                        bytesToChars(keyData.getPassword()),
+                        bytesToChars(pbePassword),
                         keyData.getSalt(),
                         keyData.getIterationCount(),
-                        keyData.getKeyEncoding());
+                        pbeEncoding);
                 }
                 catch (Exception e)
                 {
                     throw SecurityExceptions.unrecoverableKeyException("BCFKS KeyStore unable to recover PBE key (" + alias + "): " + e.getMessage(), e);
+                }
+                finally
+                {
+                    Arrays.clear(data);
+                    Arrays.clear(pbePassword);
+                    Arrays.clear(pbeEncoding);
                 }
             }
             else
@@ -406,32 +440,42 @@ class BcFKSKeyStoreSpi
                 // TODO: new ConsistentKeyPair(chain[0].getPublicKey(), (PrivateKey)key);
 
                 byte[] encodedKey = key.getEncoded();
+                byte[] keyBytes = null;
 
                 KeyDerivationFunc pbkdAlgId = generatePkbdAlgorithmIdentifier(PKCSObjectIdentifiers.id_PBKDF2, 256 / 8);
-                byte[] keyBytes = generateKey(pbkdAlgId, "PRIVATE_KEY_ENCRYPTION", ((password != null) ? password : new char[0]), 32);
 
                 EncryptedPrivateKeyInfo keyInfo;
-                if (storeEncryptionAlgorithm.equals(NISTObjectIdentifiers.id_aes256_CCM))
+                try
                 {
-                    Cipher c = createCipher("AES/CCM/NoPadding", keyBytes);
+                    keyBytes = generateKey(pbkdAlgId, "PRIVATE_KEY_ENCRYPTION", ((password != null) ? password : new char[0]), 32, false);
 
-                    byte[] encryptedKey = c.doFinal(encodedKey);
+                    if (storeEncryptionAlgorithm.equals(NISTObjectIdentifiers.id_aes256_CCM))
+                    {
+                        Cipher c = createCipher("AES/CCM/NoPadding", keyBytes);
 
-                    AlgorithmParameters algParams = c.getParameters();
+                        byte[] encryptedKey = c.doFinal(encodedKey);
 
-                    PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_CCM, CCMParameters.getInstance(algParams.getEncoded())));
+                        AlgorithmParameters algParams = c.getParameters();
 
-                    keyInfo = new EncryptedPrivateKeyInfo(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
+                        PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_CCM, CCMParameters.getInstance(algParams.getEncoded())));
+
+                        keyInfo = new EncryptedPrivateKeyInfo(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
+                    }
+                    else
+                    {
+                        Cipher c = createCipher("AESKWP", keyBytes);
+
+                        byte[] encryptedKey = c.doFinal(encodedKey);
+
+                        PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_wrap_pad));
+
+                        keyInfo = new EncryptedPrivateKeyInfo(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
+                    }
                 }
-                else
+                finally
                 {
-                    Cipher c = createCipher("AESKWP", keyBytes);
-
-                    byte[] encryptedKey = c.doFinal(encodedKey);
-
-                    PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_wrap_pad));
-
-                    keyInfo = new EncryptedPrivateKeyInfo(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
+                    // the caller's key may hand out its own array from getEncoded() (BCPBEKey does), so that is left alone
+                    Arrays.clear(keyBytes);
                 }
 
                 EncryptedPrivateKeyData keySeq = createPrivateKeySequence(keyInfo, chain);
@@ -453,38 +497,54 @@ class BcFKSKeyStoreSpi
             try
             {
                 PBEKey pbeKey = (PBEKey)key;
-                PbkdKeyData pbeData = new PbkdKeyData(
-                    pbeKey.getAlgorithm(),
-                    charsToBytes(pbeKey.getPassword()),
-                    pbeKey.getSalt(),
-                    pbeKey.getIterationCount(),
-                    pbeKey.getEncoded());
+                byte[] pbePassword = charsToBytes(pbeKey.getPassword());
+                byte[] pbeEncoding = pbeKey.getEncoded();
+                byte[] plaintext = null;
+                byte[] keyBytes = null;
 
                 KeyDerivationFunc pbkdAlgId = generatePkbdAlgorithmIdentifier(PKCSObjectIdentifiers.id_PBKDF2, 256 / 8);
-                byte[] keyBytes = generateKey(pbkdAlgId, "SECRET_KEY_ENCRYPTION", ((password != null) ? password : new char[0]), 32);
 
                 EncryptedSecretKeyData keyData;
-                if (storeEncryptionAlgorithm.equals(NISTObjectIdentifiers.id_aes256_CCM))
+                try
                 {
-                    Cipher c = createCipher("AES/CCM/NoPadding", keyBytes);
+                    plaintext = new PbkdKeyData(
+                        pbeKey.getAlgorithm(),
+                        pbePassword,
+                        pbeKey.getSalt(),
+                        pbeKey.getIterationCount(),
+                        pbeEncoding).getEncoded();
 
-                    byte[] encryptedKey = c.doFinal(pbeData.getEncoded());
+                    keyBytes = generateKey(pbkdAlgId, "SECRET_KEY_ENCRYPTION", ((password != null) ? password : new char[0]), 32, false);
 
-                    AlgorithmParameters algParams = c.getParameters();
+                    if (storeEncryptionAlgorithm.equals(NISTObjectIdentifiers.id_aes256_CCM))
+                    {
+                        Cipher c = createCipher("AES/CCM/NoPadding", keyBytes);
 
-                    PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_CCM, CCMParameters.getInstance(algParams.getEncoded())));
+                        byte[] encryptedKey = c.doFinal(plaintext);
 
-                    keyData = new EncryptedSecretKeyData(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
+                        AlgorithmParameters algParams = c.getParameters();
+
+                        PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_CCM, CCMParameters.getInstance(algParams.getEncoded())));
+
+                        keyData = new EncryptedSecretKeyData(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
+                    }
+                    else
+                    {
+                        Cipher c = createCipher("AESKWP", keyBytes);
+
+                        byte[] encryptedKey = c.doFinal(plaintext);
+
+                        PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_wrap_pad));
+
+                        keyData = new EncryptedSecretKeyData(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
+                    }
                 }
-                else
+                finally
                 {
-                    Cipher c = createCipher("AESKWP", keyBytes);
-
-                    byte[] encryptedKey = c.doFinal(pbeData.getEncoded());
-
-                    PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_wrap_pad));
-
-                    keyData = new EncryptedSecretKeyData(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
+                    // pbeEncoding is the caller's key's own getEncoded() result, which may be its internal array
+                    Arrays.clear(keyBytes);
+                    Arrays.clear(plaintext);
+                    Arrays.clear(pbePassword);
                 }
                 entries.put(alias, new ObjectData(PBKDF_KEY, alias, creationDate, lastEditDate, keyData.getEncoded(), null));
             }
@@ -503,60 +563,74 @@ class BcFKSKeyStoreSpi
             try
             {
                 byte[] encodedKey = key.getEncoded();
+                byte[] plaintext = null;
+                byte[] keyBytes = null;
 
                 KeyDerivationFunc pbkdAlgId = generatePkbdAlgorithmIdentifier(PKCSObjectIdentifiers.id_PBKDF2, 256 / 8);
-                byte[] keyBytes = generateKey(pbkdAlgId, "SECRET_KEY_ENCRYPTION", ((password != null) ? password : new char[0]), 32);
 
-                String keyAlg = Strings.toUpperCase(key.getAlgorithm());
-                SecretKeyData secKeyData;
+                EncryptedSecretKeyData keyData;
+                try
+                {
+                    keyBytes = generateKey(pbkdAlgId, "SECRET_KEY_ENCRYPTION", ((password != null) ? password : new char[0]), 32, false);
 
-                if (keyAlg.indexOf("AES") > -1)
-                {
-                    secKeyData = new SecretKeyData(NISTObjectIdentifiers.aes, encodedKey);
-                }
-                else
-                {
-                    ASN1ObjectIdentifier algOid = (ASN1ObjectIdentifier)oidMap.get(keyAlg);
-                    if (algOid != null)
+                    String keyAlg = Strings.toUpperCase(key.getAlgorithm());
+                    SecretKeyData secKeyData;
+
+                    if (keyAlg.indexOf("AES") > -1)
                     {
-                        secKeyData = new SecretKeyData(algOid, encodedKey);
+                        secKeyData = new SecretKeyData(NISTObjectIdentifiers.aes, encodedKey);
                     }
                     else
                     {
-                        algOid = (ASN1ObjectIdentifier)oidMap.get(keyAlg + "." + (encodedKey.length * 8));
+                        ASN1ObjectIdentifier algOid = (ASN1ObjectIdentifier)oidMap.get(keyAlg);
                         if (algOid != null)
                         {
                             secKeyData = new SecretKeyData(algOid, encodedKey);
                         }
                         else
                         {
-                            throw new KeyStoreException("BCFKS KeyStore cannot recognize secret key (" + keyAlg + ") for storage.");
+                            algOid = (ASN1ObjectIdentifier)oidMap.get(keyAlg + "." + (encodedKey.length * 8));
+                            if (algOid != null)
+                            {
+                                secKeyData = new SecretKeyData(algOid, encodedKey);
+                            }
+                            else
+                            {
+                                throw new KeyStoreException("BCFKS KeyStore cannot recognize secret key (" + keyAlg + ") for storage.");
+                            }
                         }
                     }
+
+                    plaintext = secKeyData.getEncoded();
+
+                    if (storeEncryptionAlgorithm.equals(NISTObjectIdentifiers.id_aes256_CCM))
+                    {
+                        Cipher c = createCipher("AES/CCM/NoPadding", keyBytes);
+
+                        byte[] encryptedKey = c.doFinal(plaintext);
+
+                        AlgorithmParameters algParams = c.getParameters();
+
+                        PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_CCM, CCMParameters.getInstance(algParams.getEncoded())));
+
+                        keyData = new EncryptedSecretKeyData(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
+                    }
+                    else
+                    {
+                        Cipher c = createCipher("AESKWP", keyBytes);
+
+                        byte[] encryptedKey = c.doFinal(plaintext);
+
+                        PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_wrap_pad));
+
+                        keyData = new EncryptedSecretKeyData(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
+                    }
                 }
-
-                EncryptedSecretKeyData keyData;
-                if (storeEncryptionAlgorithm.equals(NISTObjectIdentifiers.id_aes256_CCM))
+                finally
                 {
-                    Cipher c = createCipher("AES/CCM/NoPadding", keyBytes);
-
-                    byte[] encryptedKey = c.doFinal(secKeyData.getEncoded());
-
-                    AlgorithmParameters algParams = c.getParameters();
-
-                    PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_CCM, CCMParameters.getInstance(algParams.getEncoded())));
-
-                    keyData = new EncryptedSecretKeyData(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
-                }
-                else
-                {
-                    Cipher c = createCipher("AESKWP", keyBytes);
-
-                    byte[] encryptedKey = c.doFinal(secKeyData.getEncoded());
-
-                    PBES2Parameters pbeParams = new PBES2Parameters(pbkdAlgId, new EncryptionScheme(NISTObjectIdentifiers.id_aes256_wrap_pad));
-
-                    keyData = new EncryptedSecretKeyData(new AlgorithmIdentifier(PKCSObjectIdentifiers.id_PBES2, pbeParams), encryptedKey);
+                    // encodedKey is the caller's key's own getEncoded() result, which may be its internal array
+                    Arrays.clear(keyBytes);
+                    Arrays.clear(plaintext);
                 }
                 entries.put(alias, new ObjectData(SECRET_KEY, alias, creationDate, lastEditDate, keyData.getEncoded(), null));
             }
@@ -778,7 +852,8 @@ class BcFKSKeyStoreSpi
         {
             BigInteger entryType = ent.getType();
             return entryType.equals(PRIVATE_KEY) || entryType.equals(SECRET_KEY)
-                || entryType.equals(PROTECTED_PRIVATE_KEY) || entryType.equals(PROTECTED_SECRET_KEY);
+                || entryType.equals(PROTECTED_PRIVATE_KEY) || entryType.equals(PROTECTED_SECRET_KEY)
+                || entryType.equals(PBKDF_KEY);
         }
 
         return false;
@@ -845,21 +920,39 @@ class BcFKSKeyStoreSpi
         return null;
     }
 
-    private byte[] generateKey(KeyDerivationFunc pbkdAlgorithm, String purpose, char[] password, int defKeySize)
+    private byte[] generateKey(KeyDerivationFunc pbkdAlgorithm, String purpose, char[] password, int defKeySize, boolean legacyScryptParallelization)
         throws IOException
     {
         byte[] encPassword = PBEParametersGenerator.PKCS12PasswordToBytes(password);
         byte[] differentiator = PBEParametersGenerator.PKCS12PasswordToBytes(purpose.toCharArray());
+        byte[] kdfPassword = Arrays.concatenate(encPassword, differentiator);
+        Arrays.clear(encPassword);
 
+        try
+        {
+            return generateKey(pbkdAlgorithm, kdfPassword, defKeySize, legacyScryptParallelization);
+        }
+        finally
+        {
+            Arrays.clear(kdfPassword);
+        }
+    }
+
+    private byte[] generateKey(KeyDerivationFunc pbkdAlgorithm, byte[] kdfPassword, int defKeySize, boolean legacyScryptParallelization)
+        throws IOException
+    {
         int keySizeInBytes = defKeySize;
 
         if (MiscObjectIdentifiers.id_scrypt.equals(pbkdAlgorithm.getAlgorithm()))
         {
             ScryptParams params = ScryptParams.getInstance(pbkdAlgorithm.getParameters());
 
+            // releases up to 1.86 passed the block size where RFC 7914 has the parallelization parameter.
+            BigInteger p = legacyScryptParallelization ? params.getBlockSize() : params.getParallelizationParameter();
+
             // The KDF cost parameters arrive in the not-yet-integrity-checked keystore, so bound
             // them before the (memory/CPU intensive) derivation to avoid a pre-verification DoS.
-            validateScryptParams(params);
+            validateScryptParams(params, p);
 
             if (params.getKeyLength() != null)
             {
@@ -869,9 +962,9 @@ class BcFKSKeyStoreSpi
             {
                 throw new IOException("no keyLength found in ScryptParams");
             }
-            return SCrypt.generate(Arrays.concatenate(encPassword, differentiator), params.getSalt(),
+            return SCrypt.generate(kdfPassword, params.getSalt(),
                 params.getCostParameter().intValue(), params.getBlockSize().intValue(),
-                params.getBlockSize().intValue(), keySizeInBytes);
+                p.intValue(), keySizeInBytes);
         }
         else if (pbkdAlgorithm.getAlgorithm().equals(PKCSObjectIdentifiers.id_PBKDF2))
         {
@@ -893,7 +986,7 @@ class BcFKSKeyStoreSpi
             {
                 PKCS5S2ParametersGenerator pGen = new PKCS5S2ParametersGenerator(new SHA512Digest());
 
-                pGen.init(Arrays.concatenate(encPassword, differentiator), pbkdf2Params.getSalt(), iterationCount);
+                pGen.init(kdfPassword, pbkdf2Params.getSalt(), iterationCount);
 
                 return ((KeyParameter)pGen.generateDerivedParameters(keySizeInBytes * 8)).getKey();
             }
@@ -901,7 +994,7 @@ class BcFKSKeyStoreSpi
             {
                 PKCS5S2ParametersGenerator pGen = new PKCS5S2ParametersGenerator(new SHA3Digest(512));
 
-                pGen.init(Arrays.concatenate(encPassword, differentiator), pbkdf2Params.getSalt(), iterationCount);
+                pGen.init(kdfPassword, pbkdf2Params.getSalt(), iterationCount);
 
                 return ((KeyParameter)pGen.generateDerivedParameters(keySizeInBytes * 8)).getKey();
             }
@@ -916,20 +1009,20 @@ class BcFKSKeyStoreSpi
         }
     }
 
-    // Hard sanity bound on the scrypt block size r. r is also passed as the parallelization
-    // parameter p here, so an oversized r is a CPU-exhaustion vector independent of total memory.
-    // The standard value is 8; anything beyond this is rejected as abusive.
+    // Hard sanity bound on the scrypt block size r. The standard value is 8; anything beyond this
+    // is rejected as abusive.
     private static final int MAX_SCRYPT_BLOCK_SIZE = 1024;
 
-    private static void validateScryptParams(ScryptParams params)
+    // p is the parallelization parameter actually derived with - the block size, pre-1.87. See generateKey().
+    private static void validateScryptParams(ScryptParams params, BigInteger p)
         throws IOException
     {
         BigInteger n = params.getCostParameter();
         BigInteger r = params.getBlockSize();
 
-        if (n == null || r == null
-            || n.signum() <= 0 || r.signum() <= 0
-            || n.bitLength() > 31 || r.bitLength() > 31)
+        if (n == null || r == null || p == null
+            || n.signum() <= 0 || r.signum() <= 0 || p.signum() <= 0
+            || n.bitLength() > 31 || r.bitLength() > 31 || p.bitLength() > 31)
         {
             throw new IOException("BCFKS KeyStore: invalid scrypt parameters");
         }
@@ -941,10 +1034,9 @@ class BcFKSKeyStoreSpi
         }
 
         long maxMemory = Properties.asInteger(Properties.BCFKS_MAX_SCRYPT_MEMORY, 1 << 30);
-        long cost = n.longValue();
-        // Reject if the working memory ~128 * N * r would exceed the bound, computed so as not to
-        // overflow (128 * blockSize is small because blockSize is capped above).
-        if (cost > maxMemory / (128L * blockSize))
+        // scrypt allocates ~128 * N * r bytes and ~128 * r * p bytes, RFC 7914: bound N and p separately so the original N-only limit is unchanged.
+        long maxCost = maxMemory / (128L * blockSize);
+        if (n.longValue() > maxCost || p.longValue() > maxCost)
         {
             throw new IOException("BCFKS KeyStore: scrypt cost parameters require more than " + maxMemory + " bytes");
         }
@@ -1006,32 +1098,65 @@ class BcFKSKeyStoreSpi
         }
     }
 
-    private void verifyMac(byte[] content, PbkdMacIntegrityCheck integrityCheck, char[] password)
+    // returns true if the store only verified under the pre-1.87 scrypt parallelization convention.
+    private boolean verifyMac(byte[] content, PbkdMacIntegrityCheck integrityCheck, char[] password)
         throws NoSuchAlgorithmException, IOException, NoSuchProviderException
     {
-        byte[] check = calculateMac(content, integrityCheck.getMacAlgorithm(), integrityCheck.getPbkdAlgorithm(), password);
+        KeyDerivationFunc pbkdAlgorithm = integrityCheck.getPbkdAlgorithm();
 
-        if (!Arrays.constantTimeAreEqual(check, integrityCheck.getMac()))
+        byte[] check = calculateMac(content, integrityCheck.getMacAlgorithm(), pbkdAlgorithm, password, false);
+
+        if (Arrays.constantTimeAreEqual(check, integrityCheck.getMac()))
         {
-            throw new IOException("BCFKS KeyStore corrupted: MAC calculation failed");
+            return false;
         }
+
+        if (hasLegacyScryptAlternative(pbkdAlgorithm))
+        {
+            check = calculateMac(content, integrityCheck.getMacAlgorithm(), pbkdAlgorithm, password, true);
+
+            if (Arrays.constantTimeAreEqual(check, integrityCheck.getMac()))
+            {
+                return true;
+            }
+        }
+
+        throw new IOException("BCFKS KeyStore corrupted: MAC calculation failed");
     }
 
-    private byte[] calculateMac(byte[] content, AlgorithmIdentifier algorithm, KeyDerivationFunc pbkdAlgorithm, char[] password)
+    // true if the block size and the encoded parallelization parameter would give different keys, so a pre-1.87 store is worth a retry.
+    private static boolean hasLegacyScryptAlternative(KeyDerivationFunc pbkdAlgorithm)
+    {
+        if (!MiscObjectIdentifiers.id_scrypt.equals(pbkdAlgorithm.getAlgorithm()))
+        {
+            return false;
+        }
+
+        ScryptParams params = ScryptParams.getInstance(pbkdAlgorithm.getParameters());
+
+        return !params.getBlockSize().equals(params.getParallelizationParameter());
+    }
+
+    private byte[] calculateMac(byte[] content, AlgorithmIdentifier algorithm, KeyDerivationFunc pbkdAlgorithm, char[] password, boolean legacyScryptParallelization)
         throws NoSuchAlgorithmException, IOException, NoSuchProviderException
     {
         String algorithmId = algorithm.getAlgorithm().getId();
 
         Mac mac = helper.createMac(algorithmId);
 
+        // no default key size for MAC.
+        byte[] macKey = generateKey(pbkdAlgorithm, "INTEGRITY_CHECK", ((password != null) ? password : new char[0]), -1, legacyScryptParallelization);
         try
         {
-            // no default key size for MAC.
-            mac.init(new SecretKeySpec(generateKey(pbkdAlgorithm, "INTEGRITY_CHECK", ((password != null) ? password : new char[0]), -1), algorithmId));
+            mac.init(new SecretKeySpec(macKey, algorithmId));
         }
         catch (InvalidKeyException e)
         {
             throw Exceptions.ioException("Cannot set up MAC calculation: " + e.getMessage(), e);
+        }
+        finally
+        {
+            Arrays.clear(macKey);
         }
 
         return mac.doFinal(content);
@@ -1189,7 +1314,7 @@ class BcFKSKeyStoreSpi
         byte[] mac;
         try
         {
-            mac = calculateMac(encStoreData.getEncoded(), hmacAlgorithm, hmacPkbdAlgorithm, password);
+            mac = calculateMac(encStoreData.getEncoded(), hmacAlgorithm, hmacPkbdAlgorithm, password, false);
         }
         catch (NoSuchProviderException e)
         {
@@ -1209,7 +1334,7 @@ class BcFKSKeyStoreSpi
         ObjectData[] dataArray = (ObjectData[])entries.values().toArray(new ObjectData[entries.size()]);
 
         KeyDerivationFunc pbkdAlgId = generatePkbdAlgorithmIdentifier(hmacPkbdAlgorithm, 256 / 8);
-        byte[] keyBytes = generateKey(pbkdAlgId, "STORE_ENCRYPTION", ((password != null) ? password : new char[0]), 256 / 8);
+        byte[] keyBytes = generateKey(pbkdAlgId, "STORE_ENCRYPTION", ((password != null) ? password : new char[0]), 256 / 8, false);
 
         ObjectStoreData storeData = new ObjectStoreData(integrityAlgorithm, creationDate, lastModifiedDate, new ObjectDataSequence(dataArray), null);
         EncryptedObjectStoreData encStoreData;
@@ -1258,15 +1383,42 @@ class BcFKSKeyStoreSpi
         {
             throw Exceptions.ioException(e.toString(), e);
         }
+        finally
+        {
+            Arrays.clear(keyBytes);
+        }
         return encStoreData;
     }
 
+    /**
+     * Load the store as the parameter describes, or make it empty when the parameter is null. A load that
+     * fails leaves the store as it was before the call.
+     */
     public void engineLoad(KeyStore.LoadStoreParameter parameter)
+        throws CertificateException, NoSuchAlgorithmException, IOException
+    {
+        LoadState saved = new LoadState();
+        boolean loaded = false;
+        try
+        {
+            doLoad(parameter);
+            loaded = true;
+        }
+        finally
+        {
+            if (!loaded)
+            {
+                saved.restore();
+            }
+        }
+    }
+
+    private void doLoad(KeyStore.LoadStoreParameter parameter)
         throws CertificateException, NoSuchAlgorithmException, IOException
     {
         if (parameter == null)
         {
-            engineLoad(null, null);
+            doLoad((InputStream)null, null);
         }
         else if (parameter instanceof BCFKSLoadStoreParameter)
         {
@@ -1303,7 +1455,7 @@ class BcFKSKeyStoreSpi
 
             InputStream inputStream = bcParam.getInputStream();
 
-            engineLoad(inputStream, password);
+            doLoad(inputStream, password);
 
             if (inputStream != null)
             {
@@ -1319,7 +1471,7 @@ class BcFKSKeyStoreSpi
         {
             BCLoadStoreParameter bcParam = (BCLoadStoreParameter)parameter;
 
-            engineLoad(bcParam.getInputStream(), ParameterUtil.extractPassword(parameter));
+            doLoad(bcParam.getInputStream(), ParameterUtil.extractPassword(parameter));
         }
         else
         {
@@ -1345,10 +1497,14 @@ class BcFKSKeyStoreSpi
             ScryptConfig scryptConfig = (ScryptConfig)storePBKDFConfig;
             ScryptParams sParams = ScryptParams.getInstance(hmacPkbdAlgorithm.getParameters());
 
+            int parallelization = sParams.getParallelizationParameter().intValue();
+
             if (scryptConfig.getSaltLength() != sParams.getSalt().length
                 || scryptConfig.getBlockSize() != sParams.getBlockSize().intValue()
                 || scryptConfig.getCostParameter() != sParams.getCostParameter().intValue()
-                || scryptConfig.getParallelizationParameter() != sParams.getParallelizationParameter().intValue())
+                // a store written with p equal to r carries the block size whatever p was configured - see Properties.BCFKS_SCRYPT_P_EQ_R.
+                || (parallelization != scryptConfig.getParallelizationParameter()
+                    && parallelization != sParams.getBlockSize().intValue()))
             {
                 return false;
             }
@@ -1373,7 +1529,63 @@ class BcFKSKeyStoreSpi
         return true;
     }
     
+    /**
+     * Load the store from a stream, or make it empty when the stream is null, as KeyStore.load() specifies.
+     * A load that fails leaves the store as it was before the call.
+     */
     public void engineLoad(InputStream inputStream, char[] password)
+        throws IOException, NoSuchAlgorithmException, CertificateException
+    {
+        LoadState saved = new LoadState();
+        boolean loaded = false;
+        try
+        {
+            doLoad(inputStream, password);
+            loaded = true;
+        }
+        finally
+        {
+            if (!loaded)
+            {
+                saved.restore();
+            }
+        }
+    }
+
+    /**
+     * Everything a load can change, captured so that a load that fails can put it back.
+     */
+    private class LoadState
+    {
+        private final Map<String, ObjectData> savedEntries = new HashMap<String, ObjectData>(entries);
+        private final Map<String, PrivateKey> savedPrivateKeyCache = new HashMap<String, PrivateKey>(privateKeyCache);
+        private final AlgorithmIdentifier savedHmacAlgorithm = hmacAlgorithm;
+        private final KeyDerivationFunc savedHmacPkbdAlgorithm = hmacPkbdAlgorithm;
+        private final AlgorithmIdentifier savedSignatureAlgorithm = signatureAlgorithm;
+        private final Date savedCreationDate = creationDate;
+        private final Date savedLastModifiedDate = lastModifiedDate;
+        private final ASN1ObjectIdentifier savedStoreEncryptionAlgorithm = storeEncryptionAlgorithm;
+        private final PublicKey savedVerificationKey = verificationKey;
+        private final BCFKSLoadStoreParameter.CertChainValidator savedValidator = validator;
+
+        void restore()
+        {
+            entries.clear();
+            entries.putAll(savedEntries);
+            privateKeyCache.clear();
+            privateKeyCache.putAll(savedPrivateKeyCache);
+            hmacAlgorithm = savedHmacAlgorithm;
+            hmacPkbdAlgorithm = savedHmacPkbdAlgorithm;
+            signatureAlgorithm = savedSignatureAlgorithm;
+            creationDate = savedCreationDate;
+            lastModifiedDate = savedLastModifiedDate;
+            storeEncryptionAlgorithm = savedStoreEncryptionAlgorithm;
+            verificationKey = savedVerificationKey;
+            validator = savedValidator;
+        }
+    }
+
+    private void doLoad(InputStream inputStream, char[] password)
         throws IOException, NoSuchAlgorithmException, CertificateException
     {
         // reset any current values
@@ -1412,6 +1624,7 @@ class BcFKSKeyStoreSpi
 
         ObjectStoreIntegrityCheck integrityCheck = store.getIntegrityCheck();
         AlgorithmIdentifier integrityAlg;
+        boolean legacyScryptParallelization = false;
 
         if (integrityCheck.getType() == ObjectStoreIntegrityCheck.PBKD_MAC_CHECK)
         {
@@ -1424,7 +1637,7 @@ class BcFKSKeyStoreSpi
 
             try
             {
-                verifyMac(store.getStoreData().toASN1Primitive().getEncoded(), pbkdMacIntegrityCheck, password);
+                legacyScryptParallelization = verifyMac(store.getStoreData().toASN1Primitive().getEncoded(), pbkdMacIntegrityCheck, password);
             }
             catch (NoSuchProviderException e)
             {
@@ -1487,7 +1700,7 @@ class BcFKSKeyStoreSpi
             EncryptedObjectStoreData encryptedStoreData = (EncryptedObjectStoreData)sData;
             AlgorithmIdentifier protectAlgId = encryptedStoreData.getEncryptionAlgorithm();
 
-            storeData = ObjectStoreData.getInstance(decryptData("STORE_ENCRYPTION", protectAlgId, password, encryptedStoreData.getEncryptedContent().getOctets()));
+            storeData = ObjectStoreData.getInstance(decryptData("STORE_ENCRYPTION", protectAlgId, password, encryptedStoreData.getEncryptedContent().getOctets(), legacyScryptParallelization));
         }
         else
         {
@@ -1520,13 +1733,47 @@ class BcFKSKeyStoreSpi
     private byte[] decryptData(String purpose, AlgorithmIdentifier protectAlgId, char[] password, byte[] encryptedData)
         throws IOException
     {
+        return decryptData(purpose, protectAlgId, password, encryptedData, false);
+    }
+
+    private byte[] decryptData(String purpose, AlgorithmIdentifier protectAlgId, char[] password, byte[] encryptedData, boolean legacyScryptParallelization)
+        throws IOException
+    {
         if (!protectAlgId.getAlgorithm().equals(PKCSObjectIdentifiers.id_PBES2))
         {
             throw new IOException("BCFKS KeyStore cannot recognize protection algorithm.");
         }
 
         PBES2Parameters pbes2Parameters = PBES2Parameters.getInstance(protectAlgId.getParameters());
+
+        try
+        {
+            return decryptData(purpose, pbes2Parameters, password, encryptedData, legacyScryptParallelization);
+        }
+        catch (IOException e)
+        {
+            // a signature-checked store has no MAC to settle the convention, so retry here, reporting the encoded parameters' failure.
+            if (legacyScryptParallelization || !hasLegacyScryptAlternative(pbes2Parameters.getKeyDerivationFunc()))
+            {
+                throw e;
+            }
+
+            try
+            {
+                return decryptData(purpose, pbes2Parameters, password, encryptedData, true);
+            }
+            catch (IOException retryFailure)
+            {
+                throw e;
+            }
+        }
+    }
+
+    private byte[] decryptData(String purpose, PBES2Parameters pbes2Parameters, char[] password, byte[] encryptedData, boolean legacyScryptParallelization)
+        throws IOException
+    {
         EncryptionScheme algId = pbes2Parameters.getEncryptionScheme();
+        byte[] keyBytes = null;
 
         try
         {
@@ -1551,7 +1798,7 @@ class BcFKSKeyStoreSpi
                 throw new IOException("BCFKS KeyStore cannot recognize protection encryption algorithm.");
             }
 
-            byte[] keyBytes = generateKey(pbes2Parameters.getKeyDerivationFunc(), purpose, ((password != null) ? password : new char[0]), 32);
+            keyBytes = generateKey(pbes2Parameters.getKeyDerivationFunc(), purpose, ((password != null) ? password : new char[0]), 32, legacyScryptParallelization);
 
             c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(keyBytes, "AES"), algParams);
 
@@ -1565,6 +1812,10 @@ class BcFKSKeyStoreSpi
         catch (Exception e)
         {
             throw Exceptions.ioException(e.toString(), e);
+        }
+        finally
+        {
+            Arrays.clear(keyBytes);
         }
     }
 
@@ -1612,6 +1863,17 @@ class BcFKSKeyStoreSpi
         throw new IOException("unknown signature algorithm");
     }
 
+    // the parallelization parameter to write: the block size unless the property is cleared. See Properties.BCFKS_SCRYPT_P_EQ_R.
+    private static int scryptParallelization(int blockSize, int parallelizationParameter)
+    {
+        return Properties.isOverrideSet(Properties.BCFKS_SCRYPT_P_EQ_R, true) ? blockSize : parallelizationParameter;
+    }
+
+    private static BigInteger scryptParallelization(BigInteger blockSize, BigInteger parallelizationParameter)
+    {
+        return Properties.isOverrideSet(Properties.BCFKS_SCRYPT_P_EQ_R, true) ? blockSize : parallelizationParameter;
+    }
+
     private KeyDerivationFunc generatePkbdAlgorithmIdentifier(PBKDFConfig pbkdfConfig, int keySizeInBytes)
     {
         if (MiscObjectIdentifiers.id_scrypt.equals(pbkdfConfig.getAlgorithm()))
@@ -1623,7 +1885,8 @@ class BcFKSKeyStoreSpi
 
             ScryptParams params = new ScryptParams(
                 pbkdSalt,
-                scryptConfig.getCostParameter(), scryptConfig.getBlockSize(), scryptConfig.getParallelizationParameter(), keySizeInBytes);
+                scryptConfig.getCostParameter(), scryptConfig.getBlockSize(),
+                scryptParallelization(scryptConfig.getBlockSize(), scryptConfig.getParallelizationParameter()), keySizeInBytes);
 
             return new KeyDerivationFunc(MiscObjectIdentifiers.id_scrypt, params);
         }
@@ -1649,7 +1912,8 @@ class BcFKSKeyStoreSpi
 
             ScryptParams params = new ScryptParams(
                 pbkdSalt,
-                oldParams.getCostParameter(), oldParams.getBlockSize(), oldParams.getParallelizationParameter(), BigInteger.valueOf(keySizeInBytes));
+                oldParams.getCostParameter(), oldParams.getBlockSize(),
+                scryptParallelization(oldParams.getBlockSize(), oldParams.getParallelizationParameter()), BigInteger.valueOf(keySizeInBytes));
 
             return new KeyDerivationFunc(MiscObjectIdentifiers.id_scrypt, params);
         }
@@ -1827,14 +2091,23 @@ class BcFKSKeyStoreSpi
             byte[] encoding;
             if (password != null)
             {
-                encoding = Arrays.concatenate(Strings.toUTF8ByteArray(password), Strings.toUTF8ByteArray(alias));
+                byte[] pwBytes = Strings.toUTF8ByteArray(password);
+                encoding = Arrays.concatenate(pwBytes, Strings.toUTF8ByteArray(alias));
+                Arrays.clear(pwBytes);
             }
             else
             {
                 encoding = Arrays.concatenate(seedKey, Strings.toUTF8ByteArray(alias));
             }
 
-            return SCrypt.generate(encoding, seedKey, 16384, 8, 1, 32);
+            try
+            {
+                return SCrypt.generate(encoding, seedKey, 16384, 8, 1, 32);
+            }
+            finally
+            {
+                Arrays.clear(encoding);
+            }
         }
     }
 
@@ -1892,13 +2165,14 @@ class BcFKSKeyStoreSpi
     }
 
     private static class RecoveredPBEKey
-        implements PBEKey
+        implements PBEKey, Destroyable
     {
         private final String algorithm;
         private final char[] password;
         private final byte[] salt;
         private final int iterationCount;
         private final byte[] encoded;
+        private final AtomicBoolean hasBeenDestroyed = new AtomicBoolean(false);
 
         RecoveredPBEKey(String algorithm, char[] password, byte[] salt, int iterationCount, byte[] encoded)
         {
@@ -1911,32 +2185,65 @@ class BcFKSKeyStoreSpi
 
         public String getAlgorithm()
         {
+            checkDestroyed();
             return algorithm;
         }
 
         public String getFormat()
         {
+            checkDestroyed();
             return (encoded != null) ? "RAW" : null;
         }
 
         public byte[] getEncoded()
         {
+            checkDestroyed();
             return (encoded != null) ? (byte[])encoded.clone() : null;
         }
 
         public char[] getPassword()
         {
+            checkDestroyed();
             return (char[])password.clone();
         }
 
         public byte[] getSalt()
         {
+            checkDestroyed();
             return (salt != null) ? (byte[])salt.clone() : null;
         }
 
         public int getIterationCount()
         {
+            checkDestroyed();
             return iterationCount;
+        }
+
+        /**
+         * Zeroize the password, salt and key encoding; every accessor then throws IllegalStateException,
+         * as BCPBEKey does.
+         */
+        public void destroy()
+        {
+            if (!hasBeenDestroyed.getAndSet(true))
+            {
+                Arrays.fill(password, (char)0);
+                Arrays.clear(salt);
+                Arrays.clear(encoded);
+            }
+        }
+
+        public boolean isDestroyed()
+        {
+            return hasBeenDestroyed.get();
+        }
+
+        private void checkDestroyed()
+        {
+            if (isDestroyed())
+            {
+                throw new IllegalStateException("key has been destroyed");
+            }
         }
     }
 }

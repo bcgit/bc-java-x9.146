@@ -1,5 +1,6 @@
 package org.bouncycastle.cert.test;
 
+import java.io.ByteArrayInputStream;
 import java.math.BigInteger;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -8,6 +9,7 @@ import java.security.Security;
 import java.security.cert.CertPathBuilder;
 import java.security.cert.CertPathBuilderException;
 import java.security.cert.CertStore;
+import java.security.cert.CertificateFactory;
 import java.security.cert.CollectionCertStoreParameters;
 import java.security.cert.PKIXBuilderParameters;
 import java.security.cert.TrustAnchor;
@@ -15,6 +17,7 @@ import java.security.cert.X509CRL;
 import java.security.cert.X509CertSelector;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -23,6 +26,7 @@ import java.util.Set;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.CRLDistPoint;
+import org.bouncycastle.asn1.x509.CRLReason;
 import org.bouncycastle.asn1.x509.DistributionPoint;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.GeneralName;
@@ -30,12 +34,14 @@ import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.asn1.x509.IssuingDistributionPoint;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
+import org.bouncycastle.asn1.x509.ExtensionsGenerator;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.X509v2CRLBuilder;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509CRLConverter;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils;
+import org.bouncycastle.jcajce.PKIXExtendedBuilderParameters;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
@@ -70,6 +76,49 @@ public class IndirectCRLSignerTest
 
         singleGenerationValidates();
         rolledRootReportsTheRealFailure();
+        excludedSignerIsNotUsed();
+        maxPathLengthBoundsSignerPath();
+        maxPathLengthUnboundedAdmitsLongSignerPath();
+        revocationFoundUnderAnotherCRLIssuer();
+    }
+
+    /**
+     * The CRL signer is not the certificate's issuer, so the certificate's entry names its issuer
+     * through the certificateIssuer extension. The JDK's X509CRL.getRevokedCertificate(BigInteger)
+     * looks only at the entries of the CRL issuer and so cannot find it, and a validator that took
+     * its null as the answer accepted the revoked certificate from a CRL the JDK had parsed.
+     */
+    private void revocationFoundUnderAnotherCRLIssuer()
+        throws Exception
+    {
+        Pki pki = buildPki(1);
+        pki.crl = indirectCrl(pki.signerKey, (X509Certificate)pki.signers.get(0), pki.subCa);
+
+        subCaRevoked("BC", pki);
+
+        pki.crl = (X509CRL)CertificateFactory.getInstance("X.509", "SUN").generateCRL(new ByteArrayInputStream(pki.crl.getEncoded()));
+
+        // before Java 7 the JDK has no indirect CRL support, and reports the critical issuingDistributionPoint as unsupported.
+        if (!pki.crl.hasUnsupportedCriticalExtension())
+        {
+            subCaRevoked("SUN", pki);
+        }
+    }
+
+    private void subCaRevoked(String crlProvider, Pki pki)
+        throws Exception
+    {
+        try
+        {
+            validate(pki);
+            fail("revoked certificate accepted with a CRL from " + crlProvider);
+        }
+        catch (CertPathBuilderException e)
+        {
+            String chain = messageChain(e);
+
+            isTrue("unexpected failure with a CRL from " + crlProvider + ": " + chain, chain.indexOf("revocation") >= 0);
+        }
     }
 
     /**
@@ -109,6 +158,69 @@ public class IndirectCRLSignerTest
         }
     }
 
+    /**
+     * The caller's excluded certificates apply to the CRL signer's certification path too, so an
+     * excluded signer cannot vouch for the CRL.
+     */
+    private void excludedSignerIsNotUsed()
+        throws Exception
+    {
+        Pki pki = buildPki(1, 0);
+
+        signerRejected("excluded CRL signer accepted", pki, 5, Collections.singleton(pki.signers.get(0)));
+    }
+
+    /**
+     * The caller's maximum path length bounds the CRL signer's certification path, which here has two
+     * intermediates between the signer and the root while the certificate under check has none.
+     */
+    private void maxPathLengthBoundsSignerPath()
+        throws Exception
+    {
+        Pki pki = buildPki(1, 2);
+
+        if (validate(pki, 2, null) == null)
+        {
+            fail("CRL signer path within the maximum path length rejected");
+        }
+
+        signerRejected("CRL signer path longer than the maximum path length accepted", pki, 1, null);
+    }
+
+    /**
+     * A caller who lifts the path length limit gets it lifted for the CRL signer's path as well,
+     * rather than having that path held to the builder default of 5.
+     */
+    private void maxPathLengthUnboundedAdmitsLongSignerPath()
+        throws Exception
+    {
+        Pki pki = buildPki(1, 6);
+
+        if (validate(pki, -1, null) == null)
+        {
+            fail("CRL signer path with an unlimited maximum path length rejected");
+        }
+
+        signerRejected("CRL signer path longer than the default maximum path length accepted", pki, 5, null);
+    }
+
+    private void signerRejected(String failMessage, Pki pki, int maxPathLength, Set excluded)
+        throws Exception
+    {
+        try
+        {
+            validate(pki, maxPathLength, excluded);
+            fail(failMessage);
+        }
+        catch (CertPathBuilderException e)
+        {
+            String chain = messageChain(e);
+
+            isTrue("failure of the CRL signer's own path not reported: " + chain,
+                chain.indexOf("CertPath for CRL signer failed to validate") >= 0);
+        }
+    }
+
     private static String messageChain(Throwable t)
     {
         StringBuffer sb = new StringBuffer();
@@ -125,6 +237,12 @@ public class IndirectCRLSignerTest
     private Object validate(Pki pki)
         throws Exception
     {
+        return validate(pki, 5, null);
+    }
+
+    private Object validate(Pki pki, int maxPathLength, Set excluded)
+        throws Exception
+    {
         Set anchors = new HashSet();
         for (int i = 0; i != pki.roots.size(); i++)
         {
@@ -132,6 +250,7 @@ public class IndirectCRLSignerTest
         }
 
         List storeContents = new ArrayList(pki.signers);
+        storeContents.addAll(pki.intermediates);
         storeContents.add(pki.subCa);
         storeContents.add(pki.crl);
 
@@ -141,16 +260,25 @@ public class IndirectCRLSignerTest
         PKIXBuilderParameters params = new PKIXBuilderParameters(anchors, target);
         params.addCertStore(CertStore.getInstance("Collection", new CollectionCertStoreParameters(storeContents), "BC"));
         params.setRevocationEnabled(true);
+        params.setMaxPathLength(maxPathLength);
 
-        return CertPathBuilder.getInstance("PKIX", "BC").build(params);
+        CertPathBuilder builder = CertPathBuilder.getInstance("PKIX", "BC");
+        if (excluded != null)
+        {
+            return builder.build(new PKIXExtendedBuilderParameters.Builder(params).addExcludedCerts(excluded).build());
+        }
+
+        return builder.build(params);
     }
 
     private static class Pki
     {
         final List roots = new ArrayList();
         final List signers = new ArrayList();
+        final List intermediates = new ArrayList();
         X509Certificate subCa;
         X509CRL crl;
+        KeyPair signerKey;
     }
 
     /**
@@ -160,6 +288,16 @@ public class IndirectCRLSignerTest
      * signed by the last generation's signer.
      */
     private Pki buildPki(int generations)
+        throws Exception
+    {
+        return buildPki(generations, 0);
+    }
+
+    /**
+     * As above, with each generation's CRL signer issued at the end of a chain of signerDepth
+     * intermediate CAs under its root, all of them covered by the same indirect CRL.
+     */
+    private Pki buildPki(int generations, int signerDepth)
         throws Exception
     {
         Pki pki = new Pki();
@@ -180,10 +318,21 @@ public class IndirectCRLSignerTest
             rootKeys.add(rootKey);
             pki.roots.add(root);
 
+            KeyPair issuerKey = rootKey;
+            X509Certificate issuer = root;
+            for (int d = 1; d <= signerDepth; d++)
+            {
+                KeyPair caKey = kpg.generateKeyPair();
+                issuer = subCa(caKey.getPublic(), new X500Name("CN=Test-Int" + d + ".CA, O=Test-PKI, C=DE, SERIALNUMBER=" + g),
+                    issuerKey, issuer, crlDp);
+                issuerKey = caKey;
+                pki.intermediates.add(issuer);
+            }
+
             KeyPair signerKey = kpg.generateKeyPair();
             // Self-referencing CRLDP: the signer's own path is validated with revocation enabled
             // before its key is trusted, so the signer needs a resolvable CRLDP of its own.
-            pki.signers.add(crlSigner(signerKey.getPublic(), signerDn, rootKey, root, crlDp));
+            pki.signers.add(crlSigner(signerKey.getPublic(), signerDn, issuerKey, issuer, crlDp));
             signerKeys.add(signerKey);
         }
 
@@ -191,7 +340,8 @@ public class IndirectCRLSignerTest
             (KeyPair)rootKeys.get(0), (X509Certificate)pki.roots.get(0), crlDp);
 
         int last = pki.signers.size() - 1;
-        pki.crl = indirectCrl((KeyPair)signerKeys.get(last), (X509Certificate)pki.signers.get(last));
+        pki.signerKey = (KeyPair)signerKeys.get(last);
+        pki.crl = indirectCrl(pki.signerKey, (X509Certificate)pki.signers.get(last), null);
 
         return pki;
     }
@@ -241,11 +391,26 @@ public class IndirectCRLSignerTest
         return sign(b, caKey.getPrivate());
     }
 
-    private X509CRL indirectCrl(KeyPair signerKey, X509Certificate signerCert)
+    /**
+     * An indirect CRL from the given signer, revoking the certificate revoked when it is not null.
+     */
+    private X509CRL indirectCrl(KeyPair signerKey, X509Certificate signerCert, X509Certificate revoked)
         throws Exception
     {
         long now = System.currentTimeMillis();
         X509v2CRLBuilder b = new X509v2CRLBuilder(subjectOf(signerCert), new Date(now - 3600000L));
+
+        if (revoked != null)
+        {
+            // the certificate's entry inherits its issuer from the entry before it (RFC 5280 sec. 5.3.3).
+            ExtensionsGenerator gen = new ExtensionsGenerator();
+
+            gen.addExtension(Extension.certificateIssuer, true, new GeneralNames(new GeneralName(
+                X500Name.getInstance(revoked.getIssuerX500Principal().getEncoded()))));
+
+            b.addCRLEntry(revoked.getSerialNumber().add(BigInteger.ONE), new Date(now - 3600000L), gen.generate());
+            b.addCRLEntry(revoked.getSerialNumber(), new Date(now - 3600000L), CRLReason.keyCompromise);
+        }
 
         b.setNextUpdate(new Date(now + 30L * 24 * 3600 * 1000));
         b.addExtension(Extension.issuingDistributionPoint, true,

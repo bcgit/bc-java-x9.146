@@ -3,12 +3,17 @@ package org.bouncycastle.crypto.params;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import junit.framework.TestCase;
+import org.bouncycastle.crypto.ExhaustedPrivateKeyException;
+import org.bouncycastle.crypto.prng.FixedSecureRandom;
 import org.bouncycastle.crypto.signers.lms.LMSSignature;
 import org.bouncycastle.util.Arrays;
 import org.bouncycastle.util.Pack;
+import org.bouncycastle.util.Strings;
 import org.bouncycastle.util.encoders.Hex;
 import org.bouncycastle.crypto.generators.LMSKeyPairGenerator;
 import org.bouncycastle.crypto.signers.LMSSigner;
@@ -200,7 +205,7 @@ public class LMSTests
         // the limit moves if that table is resized.
         //
         LMSKeyPairGenerator limitGen = new LMSKeyPairGenerator();
-        limitGen.init(new LMSKeyGenerationParameters(new LMSParameters(sigParams, otsParams), new SecureRandom()));
+        limitGen.init(new LMSKeyGenerationParameters(LMSParameters.create(sigParams, otsParams), new SecureRandom()));
         byte[] sampleEnc = ((LMSPrivateKeyParameters)limitGen.generateKeyPair().getPrivate()).getEncoded();
         int cacheCountLimit = Pack.bigEndianToInt(sampleEnc, 40 + m);
 
@@ -299,7 +304,7 @@ public class LMSTests
         int m = sigParams.getM();
 
         LMSKeyPairGenerator gen = new LMSKeyPairGenerator();
-        gen.init(new LMSKeyGenerationParameters(new LMSParameters(sigParams, otsParams), new SecureRandom()));
+        gen.init(new LMSKeyGenerationParameters(LMSParameters.create(sigParams, otsParams), new SecureRandom()));
         LMSPrivateKeyParameters priv = (LMSPrivateKeyParameters)gen.generateKeyPair().getPrivate();
         byte[] enc = priv.getEncoded();
 
@@ -356,8 +361,10 @@ public class LMSTests
         expectBadArgument("LMS key identifier I must be 16 bytes", sigParams, otsParams, 0, new byte[15], twoToH, seed);
         expectBadArgument("LMS key identifier I must be 16 bytes", sigParams, otsParams, 0, new byte[17], twoToH, seed);
         expectBadArgument("LMS key identifier I must be 16 bytes", sigParams, otsParams, 0, null, twoToH, seed);
-        expectBadArgument("LMS private key needs both parameter sets", sigParams, null, 0, I, twoToH, seed);
-        expectBadArgument("master secret is less than " + sigParams.getM(),
+        // a missing parameter set is refused by the LMSParameters pairing itself
+        expectNullParameter("lmSigParam cannot be null", null, otsParams, 0, I, twoToH, seed);
+        expectNullParameter("lmOTSParam cannot be null", sigParams, null, 0, I, twoToH, seed);
+        expectBadArgument("master secret length is less than " + sigParams.getM(),
             sigParams, otsParams, 0, I, twoToH, new byte[1]);
         expectBadArgument("LMS private key q/maxQ out of range: q=-1 maxQ=" + twoToH + " 2^h=" + twoToH,
             sigParams, otsParams, -1, I, twoToH, seed);
@@ -383,6 +390,112 @@ public class LMSTests
 
         // the well-formed single-level case still builds
         assertNotNull(new HSSPrivateKeyParameters(1, one, none, 0, twoToH));
+
+        // HSS key generation parameters: the level list must be present, sized 1..8 and fully populated
+        LMSParameters level = LMSParameters.create(sigParams, otsParams);
+        LMSParameters[] levels = new LMSParameters[]{ level };
+        HSSKeyGenerationParameters genParams = new HSSKeyGenerationParameters(levels, new SecureRandom());
+
+        // the array is copied on the way in and on the way out
+        levels[0] = null;
+        assertSame(level, genParams.getLmsParameters()[0]);
+        genParams.getLmsParameters()[0] = null;
+        assertSame(level, genParams.getLmsParameters()[0]);
+
+        expectBadHssGenParams("lmsParameters cannot be null", null);
+        expectBadHssGenParams("lmsParameters length should be between 1 and 8 inclusive", new LMSParameters[0]);
+        expectBadHssGenParams("lmsParameters length should be between 1 and 8 inclusive", new LMSParameters[]{
+            level, level, level, level, level, level, level, level, level });
+        expectBadHssGenParams("HSS level 1 has no parameters", new LMSParameters[]{ level, null });
+    }
+
+    private static void expectBadHssGenParams(String message, LMSParameters[] lmsParameters)
+    {
+        try
+        {
+            new HSSKeyGenerationParameters(lmsParameters, new SecureRandom());
+            fail("no exception for: " + message);
+        }
+        catch (NullPointerException e)
+        {
+            assertEquals(message, e.getMessage());
+        }
+        catch (IllegalArgumentException e)
+        {
+            assertEquals(message, e.getMessage());
+        }
+    }
+
+    /**
+     * The public constructor copies I and the master secret, so the caller keeps its arrays and can wipe or
+     * reuse them without disturbing the key - including the tree it builds later from its own copies.
+     */
+    public void testPublicConstructorCopiesCallerArrays()
+        throws Exception
+    {
+        LMSigParameters sigParams = LMSigParameters.lms_sha256_n32_h5;
+        LMOtsParameters otsParams = LMOtsParameters.sha256_n32_w1;
+        int twoToH = 1 << sigParams.getH();
+
+        byte[] I = Hex.decode("d08fabd4a2091ff0a8cb4ed834e74534");
+        byte[] seed = Hex.decode("558b8966c48ae9cb898b423c83443aae014a72f1b1ab5cc85cf1d892903b5439");
+
+        LMSPrivateKeyParameters expected = new LMSPrivateKeyParameters(sigParams, otsParams, 0, Arrays.clone(I),
+            twoToH, Arrays.clone(seed));
+        byte[] expectedEncoding = expected.getEncoded();
+        byte[] expectedPublicKey = expected.getPublicKey().getEncoded();
+
+        LMSPrivateKeyParameters key = new LMSPrivateKeyParameters(sigParams, otsParams, 0, I, twoToH, seed);
+
+        // the arrays the constructor was given now belong to the caller alone
+        Arrays.fill(I, (byte)0xFF);
+        Arrays.fill(seed, (byte)0xFF);
+
+        assertTrue(Arrays.areEqual(expected.getI(), key.getI()));
+        assertTrue(Arrays.areEqual(expectedEncoding, key.getEncoded()));
+
+        // the tree is built after the mutation, from the key's own copies
+        assertTrue(Arrays.areEqual(expectedPublicKey, key.getPublicKey().getEncoded()));
+    }
+
+    /**
+     * The random-drawing constructor consumes SEED (m bytes) then I (16 bytes), the reference implementation's
+     * order that the HSS vectors in bc-test-data pin, and yields the key the explicit constructor builds from
+     * those bytes at q = 0 with 2^h one-time keys. The key pair generator is a thin wrapper over it.
+     */
+    public void testRandomConstructorDrawOrder()
+        throws Exception
+    {
+        LMSParameters params = LMSParameters.create(LMSigParameters.lms_sha256_n32_h5, LMOtsParameters.sha256_n32_w2);
+        int m = params.getLMSigParam().getM();
+
+        byte[] seed = new byte[m];
+        byte[] I = new byte[16];
+        for (int i = 0; i != seed.length; i++)
+        {
+            seed[i] = (byte)(0x40 + i);
+        }
+        for (int i = 0; i != I.length; i++)
+        {
+            I[i] = (byte)(0x80 + i);
+        }
+
+        LMSPrivateKeyParameters expected = new LMSPrivateKeyParameters(params.getLMSigParam(), params.getLMOTSParam(),
+            0, I, 1 << params.getLMSigParam().getH(), seed);
+
+        LMSPrivateKeyParameters drawn = LMSPrivateKeyParameters.generate(params,
+            new FixedSecureRandom(Arrays.concatenate(seed, I)));
+        assertEquals(expected, drawn);
+        assertTrue(Arrays.areEqual(I, drawn.getI()));
+
+        LMSKeyPairGenerator gen = new LMSKeyPairGenerator();
+        gen.init(new LMSKeyGenerationParameters(params, new FixedSecureRandom(Arrays.concatenate(seed, I))));
+        assertEquals(expected, gen.generateKeyPair().getPrivate());
+
+        // the other order is a different key
+        LMSPrivateKeyParameters swapped = LMSPrivateKeyParameters.generate(params,
+            new FixedSecureRandom(Arrays.concatenate(I, seed)));
+        assertFalse(expected.equals(swapped));
     }
 
     private static void expectBadArgument(String message, LMSigParameters sigParams, LMOtsParameters otsParams,
@@ -394,6 +507,20 @@ public class LMSTests
             fail("no exception for: " + message);
         }
         catch (IllegalArgumentException e)
+        {
+            assertEquals(message, e.getMessage());
+        }
+    }
+
+    private static void expectNullParameter(String message, LMSigParameters sigParams, LMOtsParameters otsParams,
+        int q, byte[] I, int maxQ, byte[] seed)
+    {
+        try
+        {
+            new LMSPrivateKeyParameters(sigParams, otsParams, q, I, maxQ, seed);
+            fail("no exception for: " + message);
+        }
+        catch (NullPointerException e)
         {
             assertEquals(message, e.getMessage());
         }
@@ -430,7 +557,7 @@ public class LMSTests
         int m = sigParams.getM();
 
         LMSKeyPairGenerator gen = new LMSKeyPairGenerator();
-        gen.init(new LMSKeyGenerationParameters(new LMSParameters(sigParams, otsParams), new SecureRandom()));
+        gen.init(new LMSKeyGenerationParameters(LMSParameters.create(sigParams, otsParams), new SecureRandom()));
         LMSPrivateKeyParameters priv = (LMSPrivateKeyParameters)gen.generateKeyPair().getPrivate();
         byte[] enc = priv.getEncoded();
 
@@ -543,6 +670,210 @@ public class LMSTests
                 coreKey(sigParams, otsParams, I, seed, good[i][0], good[i][1]));
             assertEquals(good[i][0], key.getIndex());
         }
+    }
+
+    /**
+     * The private key retains the authentication path of the last one-time key used and advances it to
+     * the next, sharing what the two have in common; the shared prefix and the swap at the divergence
+     * level are exercised at every level by signing a whole height-5 tree in order. A wrong node anywhere
+     * in a path makes the signature fail to verify. (A guard for the retained path rather than a
+     * regression test: a key that rebuilt every path from scratch would pass it too.)
+     */
+    public void testRetainedPathCoversEveryDivergenceDepth()
+        throws Exception
+    {
+        signInOrderAndVerify(LMSigParameters.lms_sha256_n32_h5, 1 << 5);
+        signInOrderAndVerify(LMSigParameters.lms_sha256_n32_h10, 70); // past the pinned top's level
+    }
+
+    private static void signInOrderAndVerify(LMSigParameters sigParams, int count)
+    {
+        LMSPrivateKeyParameters key = generateKey(sigParams, LMOtsParameters.sha256_n32_w8);
+        LMSPublicKeyParameters pub = key.getPublicKey();
+        byte[] msg = Strings.toByteArray("retained path");
+
+        for (int i = 0; i < count; ++i)
+        {
+            byte[] sig = sign(key, msg);
+            assertEquals(i, Pack.bigEndianToInt(sig, 0));
+            assertTrue("signature " + i + " of h=" + sigParams.getH() + " did not verify", verify(pub, sig, msg));
+        }
+    }
+
+    /**
+     * A shard inherits the retained path of its parent and the parent keeps signing after a jump over
+     * the shard's range; a later shard makes a jump into the other half of the tree.
+     */
+    public void testRetainedPathSurvivesShardsAndJumps()
+        throws Exception
+    {
+        LMSPrivateKeyParameters key = generateKey(LMSigParameters.lms_sha256_n32_h10, LMOtsParameters.sha256_n32_w8);
+        LMSPublicKeyParameters pub = key.getPublicKey();
+        byte[] msg = Strings.toByteArray("shards and jumps");
+        Set<Integer> seen = new HashSet<Integer>();
+
+        for (int i = 0; i < 4; ++i)
+        {
+            signVerifyAndRecord(key, pub, msg, seen);
+        }
+
+        LMSPrivateKeyParameters shard = key.extractKeyShard(4);
+        for (int i = 0; i < 4; ++i)
+        {
+            signVerifyAndRecord(shard, pub, msg, seen);
+        }
+        try
+        {
+            sign(shard, msg);
+            fail("exhausted shard signed");
+        }
+        catch (ExhaustedPrivateKeyException e)
+        {
+            // expected
+        }
+
+        for (int i = 0; i < 4; ++i)
+        {
+            signVerifyAndRecord(key, pub, msg, seen);
+        }
+
+        LMSPrivateKeyParameters skip = key.extractKeyShard(500); // jump past the midpoint
+        assertEquals(512, key.getIndex());
+        for (int i = 0; i < 3; ++i)
+        {
+            signVerifyAndRecord(key, pub, msg, seen);
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            signVerifyAndRecord(skip, pub, msg, seen);
+        }
+
+        assertEquals("a one-time key was used twice", 18, seen.size());
+    }
+
+    private static void signVerifyAndRecord(LMSPrivateKeyParameters key, LMSPublicKeyParameters pub, byte[] msg,
+                                            Set<Integer> seen)
+    {
+        int q = key.getIndex();
+        byte[] sig = sign(key, msg);
+        assertEquals(q, Pack.bigEndianToInt(sig, 0));
+        assertTrue("signature with q = " + q + " did not verify", verify(pub, sig, msg));
+        assertTrue(seen.add(Integer.valueOf(q)));
+    }
+
+    /**
+     * Several signers over one key share its retained path: every signature they produce verifies and
+     * no one-time key is used twice.
+     */
+    public void testParallelSignersShareOneKey()
+        throws Exception
+    {
+        final int threadCount = 4, perThread = 64;
+
+        final LMSPrivateKeyParameters key = generateKey(LMSigParameters.lms_sha256_n32_h10, LMOtsParameters.sha256_n32_w8);
+        LMSPublicKeyParameters pub = key.getPublicKey();
+        final byte[] msg = Strings.toByteArray("parallel signers");
+
+        final byte[][] sigs = new byte[threadCount * perThread][];
+        final Throwable[] failures = new Throwable[threadCount];
+        Thread[] threads = new Thread[threadCount];
+
+        for (int t = 0; t < threadCount; ++t)
+        {
+            final int thread = t;
+            threads[t] = new Thread(new Runnable()
+            {
+                public void run()
+                {
+                    try
+                    {
+                        LMSSigner signer = new LMSSigner();
+                        signer.init(true, key);
+                        for (int i = 0; i < perThread; ++i)
+                        {
+                            sigs[thread * perThread + i] = signer.generateSignature(msg);
+                        }
+                    }
+                    catch (Throwable e)
+                    {
+                        failures[thread] = e;
+                    }
+                }
+            });
+        }
+
+        for (int t = 0; t < threadCount; ++t)
+        {
+            threads[t].start();
+        }
+        for (int t = 0; t < threadCount; ++t)
+        {
+            threads[t].join();
+        }
+
+        for (int t = 0; t < threadCount; ++t)
+        {
+            assertNull("signer " + t + " failed: " + failures[t], failures[t]);
+        }
+        assertEquals(threadCount * perThread, key.getIndex());
+
+        Set<Integer> seen = new HashSet<Integer>();
+        for (int i = 0; i < sigs.length; ++i)
+        {
+            assertTrue(verify(pub, sigs[i], msg));
+            assertTrue("a one-time key was used twice", seen.add(Integer.valueOf(Pack.bigEndianToInt(sigs[i], 0))));
+        }
+    }
+
+    /**
+     * Building the tree for the public key computes every node on the current one-time key's path, so
+     * the key keeps that path rather than rebuilding it for the first signature. A decoded key has no
+     * such path until it signs, and one decoded from a legacy encoding with no tree cache gets its root
+     * from that first signature's path rather than from a second full build.
+     */
+    public void testTreeBuildRetainsFirstPath()
+        throws Exception
+    {
+        LMSigParameters sigParams = LMSigParameters.lms_sha256_n32_h5;
+        LMOtsParameters otsParams = LMOtsParameters.sha256_n32_w8;
+        byte[] I = Hex.decode("d08fabd4a2091ff0a8cb4ed834e74534");
+        byte[] seed = Hex.decode("558b8966c48ae9cb898b423c83443aae014a72f1b1ab5cc85cf1d892903b5439");
+        byte[] msg = Strings.toByteArray("first path");
+
+        LMSPrivateKeyParameters key = lmsKey(sigParams, otsParams, 0, I, seed);
+        assertFalse(key.isPathRetained());
+        LMSPublicKeyParameters pub = key.getPublicKey();
+        assertTrue("tree build should leave the first path retained", key.isPathRetained());
+        assertTrue(key.isTreeCachePrimed());
+        byte[] sig = sign(key, msg);
+        assertEquals(0, Pack.bigEndianToInt(sig, 0));
+        assertTrue(verify(pub, sig, msg));
+
+        LMSPrivateKeyParameters decoded = LMSPrivateKeyParameters.getInstance(key.getEncoded());
+        assertTrue(decoded.isTreeCachePrimed());
+        assertFalse("nothing to retain from a decode", decoded.isPathRetained());
+        sig = sign(decoded, msg);
+        assertEquals(1, Pack.bigEndianToInt(sig, 0));
+        assertTrue(verify(pub, sig, msg));
+        assertTrue(decoded.isPathRetained());
+
+        LMSPrivateKeyParameters legacy = LMSPrivateKeyParameters.getInstance(coreKey(sigParams, otsParams, I, seed, 2, 32));
+        assertFalse(legacy.isTreeCachePrimed());
+        sig = sign(legacy, msg);
+        assertEquals(2, Pack.bigEndianToInt(sig, 0));
+        assertTrue(verify(pub, sig, msg));
+        assertTrue("the first path should have supplied the root", legacy.isTreeCachePrimed());
+        assertEquals(pub, legacy.getPublicKey());
+    }
+
+    private static LMSPrivateKeyParameters generateKey(LMSigParameters sigParams, LMOtsParameters otsParams)
+    {
+        SecureRandom random = new SecureRandom();
+        byte[] I = new byte[16];
+        byte[] seed = new byte[32];
+        random.nextBytes(I);
+        random.nextBytes(seed);
+        return lmsKey(sigParams, otsParams, 0, I, seed);
     }
 
     private static byte[] coreKey(LMSigParameters sigParams, LMOtsParameters otsParams, byte[] I,

@@ -942,5 +942,143 @@ public abstract class CipherTest
         test.isTrue("fail on testing overlapping of decryption for " + cipher.getAlgorithmName(),
             Arrays.areEqual(expected, 0, blockSize * 2, data, offset, offset + blockSize * 2));
 
+        testOverlappingSplit(test, keySize, ivSize, macSize, blockSize, cipher);
+    }
+
+    /**
+     * Encrypt and decrypt in two processBytes() calls with the input and the output in the same array, the
+     * output starting at, behind or ahead of the input, and compare with a single call into a separate array.
+     * The second call writes the bytes the first one buffered as well as its own, so its overlap check has to
+     * allow for them.
+     */
+    static void testOverlappingSplit(SimpleTest test, int keySize, int ivSize, int macSize, int blockSize, AEADCipher cipher)
+        throws Exception
+    {
+        AEADParameters parameters = new AEADParameters(new KeyParameter(new byte[keySize]), macSize * 8, new byte[ivSize], null);
+        int[] lags = new int[]{ -blockSize, 1 - blockSize, -1, 0, 1, blockSize };
+        for (int dataLen = 2; dataLen <= blockSize * 3 + 2; dataLen++)
+        {
+            byte[] data = new byte[dataLen];
+            for (int i = 0; i != dataLen; i++)
+            {
+                data[i] = (byte)i;
+            }
+            cipher.init(true, parameters);
+            byte[] expected = new byte[cipher.getOutputSize(dataLen)];
+            int len = cipher.processBytes(data, 0, dataLen, expected, 0);
+            cipher.doFinal(expected, len);
+
+            for (int i = 0; i != lags.length; i++)
+            {
+                for (int split = 1; split < data.length; split++)
+                {
+                    checkOverlappingSplit(test, true, parameters, data, expected, split, lags[i], blockSize + macSize, cipher);
+                }
+                for (int split = 1; split < expected.length; split++)
+                {
+                    checkOverlappingSplit(test, false, parameters, expected, data, split, lags[i], blockSize + macSize, cipher);
+                }
+            }
+        }
+    }
+
+    private static void checkOverlappingSplit(SimpleTest test, boolean forEncryption, AEADParameters parameters, byte[] input,
+        byte[] expected, int split, int lag, int margin, AEADCipher cipher)
+        throws Exception
+    {
+        if (lag > 0)
+        {
+            // with the output ahead of the input, a first call returning more than split - lag bytes would
+            // overwrite input the caller has not passed in yet, which is a caller error
+            cipher.init(forEncryption, parameters);
+            if (lag + cipher.processBytes(input, 0, split, new byte[input.length + margin], 0) > split)
+            {
+                return;
+            }
+        }
+        String label = (forEncryption ? "encryption" : "decryption") + " for " + cipher.getAlgorithmName()
+            + ", length " + input.length + " split " + split + " lag " + lag;
+        int inOff = margin;
+        int outOff = inOff + lag;
+        byte[] buf = new byte[inOff + input.length + 2 * margin];
+        System.arraycopy(input, 0, buf, inOff, input.length);
+        cipher.init(forEncryption, parameters);
+        int len = cipher.processBytes(buf, inOff, split, buf, outOff);
+        len += cipher.processBytes(buf, inOff + split, input.length - split, buf, outOff + len);
+        try
+        {
+            len += cipher.doFinal(buf, outOff + len);
+        }
+        catch (InvalidCipherTextException e)
+        {
+            test.fail("fail on testing split overlapping of " + label + ": " + e.getMessage());
+        }
+        test.isTrue("fail on testing split overlapping of " + label,
+            len == expected.length && Arrays.areEqual(expected, 0, expected.length, buf, outOff, outOff + len));
+    }
+
+    private static final byte CANARY = (byte)0xCC;
+
+    /**
+     * An AEAD cipher must write only the bytes it reports writing: everything before outOff, and
+     * everything past outOff plus the total the processBytes / doFinal calls returned, still belongs
+     * to the caller. Straying there corrupts whatever the caller had in the buffer, and when the
+     * stray bytes are key stream it also hands out material derived from the key. The partial final
+     * block is where this goes wrong, so sweep every message length either side of a block boundary
+     * in both directions, with the output buffer deliberately larger than needed and pre-filled with
+     * a byte the cipher has no reason to leave behind.
+     */
+    static void checkAEADCipherNoOutputSpill(SimpleTest test, int keySize, int ivSize, int blockSize, AEADCipher cipher)
+        throws Exception
+    {
+        SecureRandom random = new SecureRandom();
+        byte[] key = new byte[keySize];
+        byte[] iv = new byte[ivSize];
+        random.nextBytes(key);
+        random.nextBytes(iv);
+        CipherParameters parameters = new ParametersWithIV(new KeyParameter(key), iv);
+
+        byte[] plain = new byte[blockSize * 2 + 1];
+        random.nextBytes(plain);
+
+        int slack = blockSize * 2;
+        for (int msgLen = 0; msgLen <= plain.length; msgLen++)
+        {
+            for (int outOff = 0; outOff <= 1; outOff++)
+            {
+                cipher.init(true, parameters);
+                byte[] enc = new byte[outOff + cipher.getOutputSize(msgLen) + slack];
+                Arrays.fill(enc, CANARY);
+                int encLen = cipher.processBytes(plain, 0, msgLen, enc, outOff);
+                encLen += cipher.doFinal(enc, outOff + encLen);
+                checkNoOutputSpill(test, cipher, "encryption", msgLen, enc, outOff, encLen);
+
+                cipher.init(false, parameters);
+                byte[] dec = new byte[outOff + cipher.getOutputSize(encLen) + slack];
+                Arrays.fill(dec, CANARY);
+                int decLen = cipher.processBytes(enc, outOff, encLen, dec, outOff);
+                decLen += cipher.doFinal(dec, outOff + decLen);
+                checkNoOutputSpill(test, cipher, "decryption", msgLen, dec, outOff, decLen);
+
+                test.isTrue("fail on round trip of " + msgLen + " bytes for " + cipher.getAlgorithmName(),
+                    decLen == msgLen && Arrays.areEqual(plain, 0, msgLen, dec, outOff, outOff + decLen));
+            }
+        }
+    }
+
+    private static void checkNoOutputSpill(SimpleTest test, AEADCipher cipher, String direction, int msgLen,
+                                           byte[] output, int outOff, int len)
+    {
+        for (int i = 0; i < output.length; i++)
+        {
+            if (i < outOff || i >= outOff + len)
+            {
+                if (output[i] != CANARY)
+                {
+                    test.fail(cipher.getAlgorithmName() + " wrote outside the " + len + " bytes it reported on "
+                        + direction + " of " + msgLen + " bytes at offset " + outOff + ": stray byte at " + i);
+                }
+            }
+        }
     }
 }

@@ -57,7 +57,6 @@ import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.style.RFC4519Style;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.CRLDistPoint;
-import org.bouncycastle.asn1.x509.CRLReason;
 import org.bouncycastle.asn1.x509.DistributionPoint;
 import org.bouncycastle.asn1.x509.DistributionPointName;
 import org.bouncycastle.asn1.x509.Extension;
@@ -76,6 +75,8 @@ import org.bouncycastle.jcajce.PKIXExtendedParameters;
 import org.bouncycastle.jcajce.PKIXPolicyNode;
 import org.bouncycastle.jcajce.PKIXPolicyTreeUtil;
 import org.bouncycastle.jcajce.util.JcaJceHelper;
+import org.bouncycastle.jcajce.provider.asymmetric.x509.X509CRLEntryIssuer;
+import org.bouncycastle.util.Integers;
 import org.bouncycastle.util.Properties;
 import org.bouncycastle.util.Selector;
 import org.bouncycastle.util.Store;
@@ -108,21 +109,6 @@ class CertPathValidatorUtilities
     */
     protected static final int KEY_CERT_SIGN = 5;
     protected static final int CRL_SIGN = 6;
-
-    static final String[] crlReasons = new String[]
-    {
-        "unspecified",
-        "keyCompromise",
-        "cACompromise",
-        "affiliationChanged",
-        "superseded",
-        "cessationOfOperation",
-        "certificateHold",
-        "unknown",
-        "removeFromCRL",
-        "privilegeWithdrawn",
-        "aACompromise",
-    };
 
     static Collection findTargets(PKIXExtendedBuilderParameters paramsPKIX) throws CertPathBuilderException
     {
@@ -175,18 +161,17 @@ class CertPathValidatorUtilities
     }
 
     /**
-     * Search the given Set of TrustAnchor's for one that is the
-     * issuer of the given X509 certificate. Uses the specified
-     * provider for signature verification, or the default provider
-     * if null.
+     * Return the first of the given trust anchors that names the issuer of the given certificate and whose public
+     * key verifies it, or null if there is none. Uses the specified provider for signature verification, or the
+     * default provider if null.
      *
      * @param cert         the X509 certificate
      * @param trustAnchors a Set of TrustAnchor's
      * @param sigProvider  the provider to use for signature verification
      * @return the <code>TrustAnchor</code> object if found or
      *         <code>null</code> if not.
-     * @throws AnnotatedException if a TrustAnchor was found but the signature verification
-     * on the given certificate has thrown an exception.
+     * @throws AnnotatedException if a trust anchor named the issuer, but none of those that did verified the
+     * certificate.
      */
     protected static TrustAnchor findTrustAnchor(
         X509Certificate cert,
@@ -194,91 +179,79 @@ class CertPathValidatorUtilities
         String sigProvider)
         throws AnnotatedException
     {
-        TrustAnchor trust = null;
-        PublicKey trustPublicKey = null;
-        Exception invalidKeyEx = null;
-
-        X509CertSelector certSelectX509 = new X509CertSelector();
-
-        final X500Principal certIssuerPrincipal = cert.getIssuerX500Principal();
-        try
-        {
-            certSelectX509.setSubject(certIssuerPrincipal.getEncoded());
-        }
-        catch (IOException e)
-        {
-            throw new AnnotatedException(e.getMessage(), e);
-        }
-
+        X500Principal certIssuer = cert.getIssuerX500Principal();
         X500Name certIssuerName = null;
 
-        Iterator iter = trustAnchors.iterator();
-        while (iter.hasNext() && trust == null)
+        Exception invalidKeyEx = null;
+
+        for (Iterator it = trustAnchors.iterator(); it.hasNext();)
         {
-            trust = (TrustAnchor)iter.next();
-            if (trust.getTrustedCert() != null)
+            TrustAnchor trust = (TrustAnchor)it.next();
+
+            PublicKey trustPublicKey;
+
+            // A TrustAnchor is built either from a trusted certificate, or from a name and a public key, so when
+            // there is no trusted certificate both the CA name and its public key are present.
+            X509Certificate trustedCert = trust.getTrustedCert();
+            if (trustedCert != null)
             {
-                if (certSelectX509.match(trust.getTrustedCert()))
+                if (!certIssuer.equals(trustedCert.getSubjectX500Principal()))
                 {
-                    trustPublicKey = trust.getTrustedCert().getPublicKey();
-                }
-                else
-                {
-                    trust = null;
-                }
-            }
-            else if (trust.getCAName() != null
-                && trust.getCAPublicKey() != null)
-            {
-                if (certIssuerName == null)
-                {
-                    certIssuerName = X500Name.getInstance(certIssuerPrincipal.getEncoded());
+                    continue;
                 }
 
-                try
-                {
-                    X500Name caName = X500Name.getInstance(new X500Principal(trust.getCAName()).getEncoded());
-
-                    if (certIssuerName.equals(caName))
-                    {
-                        trustPublicKey = trust.getCAPublicKey();
-                    }
-                    else
-                    {
-                        trust = null;
-                    }
-                }
-                catch (IllegalArgumentException ex)
-                {
-                    trust = null;
-                }
+                trustPublicKey = trustedCert.getPublicKey();
             }
             else
             {
-                trust = null;
+                if (certIssuerName == null)
+                {
+                    certIssuerName = X500Name.getInstance(certIssuer.getEncoded());
+                }
+
+                if (!isCAName(certIssuerName, trust))
+                {
+                    continue;
+                }
+
+                trustPublicKey = trust.getCAPublicKey();
             }
 
-            if (trustPublicKey != null)
+            try
             {
-                try
+                verifyX509Certificate(cert, trustPublicKey, sigProvider);
+                return trust;
+            }
+            catch (Exception e)
+            {
+                // Anchors sharing the issuer's subject DN can fail in turn; report the first failure.
+                if (invalidKeyEx == null)
                 {
-                    verifyX509Certificate(cert, trustPublicKey, sigProvider);
-                }
-                catch (Exception ex)
-                {
-                    invalidKeyEx = ex;
-                    trust = null;
-                    trustPublicKey = null;
+                    invalidKeyEx = e;
                 }
             }
         }
 
-        if (trust == null && invalidKeyEx != null)
+        if (invalidKeyEx != null)
         {
             throw new AnnotatedException("TrustAnchor found but certificate validation failed.", invalidKeyEx);
         }
 
-        return trust;
+        return null;
+    }
+
+    private static boolean isCAName(X500Name certIssuerName, TrustAnchor trust)
+    {
+        try
+        {
+            X500Name caName = X500Name.getInstance(new X500Principal(trust.getCAName()).getEncoded());
+
+            return certIssuerName.equals(caName);
+        }
+        catch (IllegalArgumentException e)
+        {
+            return false;
+        }
     }
 
     static boolean isIssuerTrustAnchor(
@@ -831,38 +804,9 @@ class CertPathValidatorUtilities
         X509CRLEntry crl_entry;
         if (isIndirect)
         {
-            crl_entry = crl.getRevokedCertificate(getSerialNumber(cert));
+            crl_entry = getIndirectCRLEntry(crl, getSerialNumber(cert), PrincipalUtils.getEncodedIssuerPrincipal(cert));
 
             if (crl_entry == null)
-            {
-                return;
-            }
-
-            X500Principal certificateIssuer;
-            try
-            {
-                certificateIssuer = ((X509CRLEntryObject)crl_entry).getCertificateIssuer();
-            }
-            catch (RuntimeException e)
-            {
-                // getCertificateIssuer() builds a new X500Principal from the entry's certificateIssuer
-                // DN, which can throw an unchecked IllegalArgumentException on a name that decodes
-                // structurally but is semantically invalid. Fail closed with the checked contract type
-                // rather than let it escape (or swallow it to null, which would fail revocation open).
-                throw new AnnotatedException("CRL entry certificate issuer could not be parsed.", e);
-            }
-
-            X500Name certIssuer;
-            if (certificateIssuer == null)
-            {
-                certIssuer = PrincipalUtils.getIssuerPrincipal(crl);
-            }
-            else
-            {
-                certIssuer = PrincipalUtils.getX500Name(certificateIssuer);
-            }
-
-            if (!PrincipalUtils.getEncodedIssuerPrincipal(cert).equals(certIssuer))
             {
                 return;
             }
@@ -881,14 +825,23 @@ class CertPathValidatorUtilities
             }
         }
 
-        ASN1Enumerated reasonCode = null;
+        // Kept only if it fits in an int; larger values are treated as absent
+        Integer reasonCode = null;
         if (crl_entry.hasExtensions())
         {
             checkCRLEntryCriticalExtensions(crl_entry, "CRL entry has unsupported critical extensions.");
 
             try
             {
-                reasonCode = ASN1Enumerated.getInstance(getExtensionValue(crl_entry, REASON_CODE));
+                ASN1Enumerated reasonCodeExt = ASN1Enumerated.getInstance(getExtensionValue(crl_entry, REASON_CODE));
+                if (null != reasonCodeExt)
+                {
+                    BigInteger value = reasonCodeExt.getValue();
+                    if (value.bitLength() <= 31)
+                    {
+                        reasonCode = Integers.valueOf(value.intValue());
+                    }
+                }
             }
             catch (Exception e)
             {
@@ -896,17 +849,92 @@ class CertPathValidatorUtilities
             }
         }
 
-        int reasonCodeValue = (null == reasonCode)
-            ?   CRLReason.unspecified
-            :   reasonCode.intValueExact();
+        Date revocationDate = crl_entry.getRevocationDate();
 
         // for reason keyCompromise, caCompromise, aACompromise or unspecified
-        if (PKIXCRLValidator.isRevocationEffective(validDate, crl_entry.getRevocationDate(), reasonCodeValue))
+        if (PKIXCRLValidator.isRevocationEffective(validDate, revocationDate, CertStatus.getReason(reasonCode)))
         {
             // (i) or (j)
-            certStatus.setCertStatus(reasonCodeValue);
-            certStatus.setRevocationDate(crl_entry.getRevocationDate());
+            certStatus.setRevoked(revocationDate, reasonCode);
         }
+    }
+
+    /**
+     * Find the entry of an indirect CRL for the certificate with the given serial number and issuer.
+     * An indirect CRL (RFC 5280 sec. 5.2.5) lists certificates from more than one issuer and a serial
+     * number is only unique within its issuer, so the entry cannot be located by serial number alone:
+     * an entry carrying the serial number is the certificate's only if it applies to the certificate's
+     * issuer, the one named by its certificateIssuer extension or inherited from the entries before it
+     * (sec. 5.3.3). The lookup by serial number is tried first, as it avoids building the set of all
+     * entries, and every entry carrying the serial number is checked when that is not conclusive.
+     *
+     * @return the entry naming the certificate, or null if the CRL carries none.
+     */
+    private static X509CRLEntry getIndirectCRLEntry(X509CRL crl, BigInteger serialNumber, X500Name certIssuer)
+        throws AnnotatedException
+    {
+        X509CRLEntry entry = crl.getRevokedCertificate(serialNumber);
+        if (entry == null ? isIssuerBlindLookup(crl) : certIssuer.equals(getEntryIssuer(crl, entry)))
+        {
+            return entry;
+        }
+
+        Set entries = crl.getRevokedCertificates();
+        if (entries == null)
+        {
+            return null;
+        }
+
+        for (Iterator it = entries.iterator(); it.hasNext();)
+        {
+            entry = (X509CRLEntry)it.next();
+            if (serialNumber.equals(entry.getSerialNumber()) && certIssuer.equals(getEntryIssuer(crl, entry)))
+            {
+                return entry;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The BC CRL's getRevokedCertificate(BigInteger) returns the first entry with the serial number
+     * whichever issuer it applies to, so a null from it means no entry carries the serial number. The
+     * JDK's looks only at the entries of the CRL issuer, so a null from it says nothing about those of
+     * the other issuers of an indirect CRL.
+     */
+    private static boolean isIssuerBlindLookup(X509CRL crl)
+    {
+        return crl.getClass().getName().startsWith("org.bouncycastle.jcajce.provider.asymmetric.x509.");
+    }
+
+    /**
+     * Return the issuer of the certificate an entry of an indirect CRL applies to.
+     */
+    private static X500Name getEntryIssuer(X509CRL crl, X509CRLEntry entry)
+        throws AnnotatedException
+    {
+        X500Principal certificateIssuer;
+        try
+        {
+            // X509CRLEntry.getCertificateIssuer() is Java 5, see X509CRLEntryIssuer.
+            certificateIssuer = X509CRLEntryIssuer.getCertificateIssuer(entry);
+        }
+        catch (RuntimeException e)
+        {
+            // getCertificateIssuer() builds a new X500Principal from the entry's certificateIssuer
+            // DN, which can throw an unchecked IllegalArgumentException on a name that decodes
+            // structurally but is semantically invalid. Fail closed with the checked contract type
+            // rather than let it escape (or swallow it to null, which would fail revocation open).
+            throw new AnnotatedException("CRL entry certificate issuer could not be parsed.", e);
+        }
+
+        if (certificateIssuer == null)
+        {
+            return PrincipalUtils.getIssuerPrincipal(crl);
+        }
+
+        return PrincipalUtils.getX500Name(certificateIssuer);
     }
 
     /**

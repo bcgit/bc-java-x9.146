@@ -17,6 +17,10 @@ import org.bouncycastle.crypto.util.PrivateKeyInfoFactory;
 import org.bouncycastle.pqc.jcajce.interfaces.LMSPrivateKey;
 import org.bouncycastle.util.Exceptions;
 
+/**
+ * @deprecated use {@link org.bouncycastle.jcajce.provider.asymmetric.lms.BCLMSPrivateKey} instead.
+ */
+@Deprecated
 public class BCLMSPrivateKey
     implements LMSPrivateKey, Destroyable
 {

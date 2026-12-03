@@ -242,14 +242,29 @@ class ProvOcspRevocationChecker
 
         if (!ocspResponses.isEmpty())
         {
-            OCSPResponse ocspResponse = OCSPResponse.getInstance(ocspResponses.get(cert));
+            OCSPResponse ocspResponse;
+            try
+            {
+                ocspResponse = OCSPResponse.getInstance(ocspResponses.get(cert));
+            }
+            catch (RuntimeException e)
+            {
+                throw new CertPathValidatorException(
+                    "unable to process OCSP response", e, parameters.getCertPath(), parameters.getIndex());
+            }
             ASN1Integer serialNumber = new ASN1Integer(cert.getSerialNumber());
 
             if (ocspResponse != null)
             {
                 if (OCSPResponseStatus.SUCCESSFUL == ocspResponse.getResponseStatus().getIntValue())
                 {
-                    ResponseBytes respBytes = ResponseBytes.getInstance(ocspResponse.getResponseBytes());
+                    ResponseBytes respBytes = ocspResponse.getResponseBytes();
+
+                    if (respBytes == null)
+                    {
+                        throw new CertPathValidatorException(
+                            "unable to process OCSP response", null, parameters.getCertPath(), parameters.getIndex());
+                    }
 
                     if (respBytes.getResponseType().equals(OCSPObjectIdentifiers.id_pkix_ocsp_basic))
                     {
@@ -286,6 +301,11 @@ class ProvOcspRevocationChecker
                                     {
                                         throw new CertPathValidatorException("OCSP response not yet valid");
                                     }
+                                    // with no nextUpdate, thisUpdate must be sufficiently recent (RFC 6960 sec. 3.2), see Properties.OCSP_MAX_RESPONSE_AGE
+                                    if (OcspCache.isTooOld(resp.getThisUpdate(), nextUp, parameters.getValidDate()))
+                                    {
+                                        throw new CertPathValidatorException("OCSP response without nextUpdate too old");
+                                    }
                                     if (certID == null || !isEqualAlgId(certID.getHashAlgorithm(), resp.getCertID().getHashAlgorithm()))
                                     {
                                         org.bouncycastle.asn1.x509.Certificate issuer = extractCert();
@@ -305,11 +325,13 @@ class ProvOcspRevocationChecker
                                             CRLReason reason = info.getRevocationReason();
                                             throw new CertPathValidatorException(
                                                 "certificate revoked, reason=(" + reason + "), date=" + info.getRevocationTime().getDate(),
-                                                null, parameters.getCertPath(), parameters.getIndex());
+                                                null, parameters.getCertPath(), parameters.getIndex(),
+                                                CertPathValidatorException.BasicReason.REVOKED);
                                         }
-                                        throw new CertPathValidatorException(
-                                            "certificate revoked, details unknown",
-                                            null, parameters.getCertPath(), parameters.getIndex());
+                                        // "unknown": the responder does not know of the certificate (RFC 6960 sec. 2.2), which says nothing of its status, so CRLs may settle it.
+                                        throw new RecoverableCertPathValidatorException(
+                                            "certificate status unknown",
+                                            null, parameters.getCertPath(), parameters.getIndex(), true);
                                     }
                                 }
                             }
@@ -331,9 +353,10 @@ class ProvOcspRevocationChecker
                 }
                 else
                 {
-                    throw new CertPathValidatorException(
+                    // as for a responder's own failure in OcspCache: the status is undetermined, so CRLs may settle it.
+                    throw new RecoverableCertPathValidatorException(
                         "OCSP response failed: " + ocspResponse.getResponseStatus().getValue(),
-                        null, parameters.getCertPath(), parameters.getIndex());
+                        null, parameters.getCertPath(), parameters.getIndex(), true);
                 }
             }
             else

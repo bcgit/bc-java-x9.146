@@ -38,6 +38,7 @@ import org.bouncycastle.crypto.params.ParametersWithRandom;
 import org.bouncycastle.crypto.params.ParametersWithSBox;
 import org.bouncycastle.crypto.params.ParametersWithUKM;
 import org.bouncycastle.jcajce.provider.util.SecurityExceptions;
+import org.bouncycastle.jcajce.spec.AEADParameterSpec;
 import org.bouncycastle.jcajce.spec.GOST28147WrapParameterSpec;
 import org.bouncycastle.jcajce.util.BCJcaJceHelper;
 import org.bouncycastle.jcajce.util.JcaJceHelper;
@@ -197,6 +198,7 @@ public abstract class BaseWrapCipher
 
             if (params instanceof PBEParameterSpec)
             {
+                PBE.Util.checkIterationCount(params);
                 param = PBE.Util.makePBEParameters(k, params, wrapEngine.getAlgorithmName());
             }
             else if (k.getParam() != null)
@@ -213,6 +215,12 @@ public abstract class BaseWrapCipher
             param = new KeyParameter(key.getEncoded());
         }
 
+        if (params instanceof AEADParameterSpec)
+        {
+            // an IvParameterSpec, but the MAC size and associated data would be silently ignored
+            throw new InvalidAlgorithmParameterException("AEADParameterSpec can only be used with AEAD modes.");
+        }
+
         if (params instanceof IvParameterSpec)
         {
             IvParameterSpec ivSpec = (IvParameterSpec)params;
@@ -220,16 +228,16 @@ public abstract class BaseWrapCipher
             param = new ParametersWithIV(param, iv);
         }
 
+        GOST28147WrapParameterSpec gostSpec = null;
         if (params instanceof GOST28147WrapParameterSpec)
         {
-            GOST28147WrapParameterSpec spec = (GOST28147WrapParameterSpec) params;
+            gostSpec = (GOST28147WrapParameterSpec) params;
 
-            byte[] sBox = spec.getSBox();
+            byte[] sBox = gostSpec.getSBox();
             if (sBox != null)
             {
                 param = new ParametersWithSBox(param, sBox);
             }
-            param = new ParametersWithUKM(param, spec.getUKM());
         }
 
         if (param instanceof KeyParameter && ivSize != 0)
@@ -245,6 +253,12 @@ public abstract class BaseWrapCipher
         if (random != null)
         {
             param = new ParametersWithRandom(param, random);
+        }
+
+        // the UKM goes outside the random (see org.bouncycastle.crypto.params)
+        if (gostSpec != null)
+        {
+            param = new ParametersWithUKM(param, gostSpec.getUKM());
         }
 
         try

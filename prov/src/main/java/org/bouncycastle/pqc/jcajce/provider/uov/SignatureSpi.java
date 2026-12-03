@@ -11,6 +11,8 @@ import java.security.spec.AlgorithmParameterSpec;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.crypto.CipherParameters;
 import org.bouncycastle.crypto.params.ParametersWithRandom;
+import org.bouncycastle.jcajce.provider.asymmetric.util.BaseInitRandomSignature;
+import org.bouncycastle.jcajce.provider.util.SecurityExceptions;
 import org.bouncycastle.pqc.crypto.uov.UOVParameters;
 import org.bouncycastle.pqc.crypto.uov.UOVSigner;
 import org.bouncycastle.util.Strings;
@@ -22,12 +24,11 @@ import org.bouncycastle.util.Strings;
  * accepts whatever variant the supplied key carries.
  */
 public class SignatureSpi
-    extends java.security.Signature
+    extends BaseInitRandomSignature
 {
     private final ByteArrayOutputStream bOut;
     private final UOVSigner signer;
     private final UOVParameters parameters;
-    private SecureRandom random;
 
     protected SignatureSpi(UOVSigner signer)
     {
@@ -48,6 +49,8 @@ public class SignatureSpi
     protected void engineInitVerify(PublicKey publicKey)
             throws InvalidKeyException
     {
+        bOut.reset();
+
         if (!(publicKey instanceof BCUOVPublicKey))
         {
             try
@@ -56,7 +59,7 @@ public class SignatureSpi
             }
             catch (Exception e)
             {
-                throw new InvalidKeyException("unknown public key passed to UOV: " + e.getMessage());
+                throw SecurityExceptions.invalidKeyException("unknown public key passed to UOV: " + e.getMessage(), e);
             }
         }
         BCUOVPublicKey key = (BCUOVPublicKey) publicKey;
@@ -69,19 +72,13 @@ public class SignatureSpi
             }
         }
         signer.init(false, key.getKeyParams());
+    }
+
+    protected void signInit(PrivateKey privateKey, SecureRandom random)
+            throws InvalidKeyException
+    {
         bOut.reset();
-    }
 
-    protected void engineInitSign(PrivateKey privateKey, SecureRandom random)
-            throws InvalidKeyException
-    {
-        this.random = random;
-        engineInitSign(privateKey);
-    }
-
-    protected void engineInitSign(PrivateKey privateKey)
-            throws InvalidKeyException
-    {
         if (!(privateKey instanceof BCUOVPrivateKey))
         {
             throw new InvalidKeyException("unknown private key passed to UOV");
@@ -101,7 +98,6 @@ public class SignatureSpi
             param = new ParametersWithRandom(param, random);
         }
         signer.init(true, param);
-        bOut.reset();
     }
 
     protected void engineUpdate(byte b)
@@ -126,7 +122,7 @@ public class SignatureSpi
         }
         catch (Exception e)
         {
-            throw new SignatureException(e.toString());
+            throw SecurityExceptions.signatureException(e.toString(), e);
         }
         finally
         {

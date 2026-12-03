@@ -1,12 +1,22 @@
 package org.bouncycastle.jcajce.provider.symmetric.util;
 
 import java.security.InvalidAlgorithmParameterException;
+import java.security.InvalidKeyException;
 import java.security.spec.AlgorithmParameterSpec;
+import java.util.HashMap;
+import java.util.Map;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.PBEParameterSpec;
 
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.cryptopro.CryptoProObjectIdentifiers;
+import org.bouncycastle.asn1.gm.GMObjectIdentifiers;
+import org.bouncycastle.asn1.iana.IANAObjectIdentifiers;
+import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.crypto.CipherParameters;
 import org.bouncycastle.crypto.CryptoServicePurpose;
 import org.bouncycastle.crypto.PBEParametersGenerator;
@@ -23,6 +33,9 @@ import org.bouncycastle.crypto.params.DESParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
 import org.bouncycastle.crypto.params.ParametersWithIV;
 import org.bouncycastle.crypto.util.DigestFactory;
+import org.bouncycastle.jcajce.PBKDF2Key;
+import org.bouncycastle.util.Integers;
+import org.bouncycastle.util.Properties;
 
 public interface PBE
 {
@@ -59,6 +72,74 @@ public interface PBE
      */
     static class Util
     {
+        private static final Map prfCodes = new HashMap();
+        private static final Map prfOids = new HashMap();
+
+        static
+        {
+            addPRF(CryptoProObjectIdentifiers.gostR3411Hmac, GOST3411);
+            addPRF(PKCSObjectIdentifiers.id_hmacWithSHA1, SHA1);
+            addPRF(PKCSObjectIdentifiers.id_hmacWithSHA256, SHA256);
+            addPRF(PKCSObjectIdentifiers.id_hmacWithSHA224, SHA224);
+            addPRF(PKCSObjectIdentifiers.id_hmacWithSHA384, SHA384);
+            addPRF(PKCSObjectIdentifiers.id_hmacWithSHA512, SHA512);
+            addPRF(PKCSObjectIdentifiers.id_hmacWithSHA512_224, SHA512_224);
+            addPRF(PKCSObjectIdentifiers.id_hmacWithSHA512_256, SHA512_256);
+            addPRF(NISTObjectIdentifiers.id_hmacWithSHA3_256, SHA3_256);
+            addPRF(NISTObjectIdentifiers.id_hmacWithSHA3_224, SHA3_224);
+            addPRF(NISTObjectIdentifiers.id_hmacWithSHA3_384, SHA3_384);
+            addPRF(NISTObjectIdentifiers.id_hmacWithSHA3_512, SHA3_512);
+            addPRF(IANAObjectIdentifiers.hmacRIPEMD160, RIPEMD160);
+            addPRF(GMObjectIdentifiers.hmac_sm3, SM3);
+        }
+
+        private static void addPRF(ASN1ObjectIdentifier oid, int digest)
+        {
+            prfCodes.put(oid, Integers.valueOf(digest));
+            prfOids.put(Integers.valueOf(digest), oid);
+        }
+
+        /**
+         * Return the digest code for a PBKDF2 PRF, or -1 if the PRF is not supported.
+         */
+        public static int getPRFDigest(ASN1ObjectIdentifier prf)
+        {
+            Integer code = (Integer)prfCodes.get(prf);
+
+            return (code == null) ? -1 : code.intValue();
+        }
+
+        /**
+         * Return the digest code to derive a cipher key from a password-only PBKDF2 key with: the key's own PRF, or
+         * SHA-512 when the key names none or {@link Properties#PBKDF2_LEGACY_CIPHER_PRF} is set.
+         */
+        static int getPBKDF2CipherDigest(PBKDF2Key key)
+            throws InvalidKeyException
+        {
+            AlgorithmIdentifier prf = key.getPrf();
+            if (prf == null || Properties.isOverrideSet(Properties.PBKDF2_LEGACY_CIPHER_PRF))
+            {
+                return SHA512;
+            }
+
+            int digest = getPRFDigest(prf.getAlgorithm());
+            if (digest < 0)
+            {
+                throw new InvalidKeyException("unsupported PBKDF2 PRF: " + prf.getAlgorithm());
+            }
+            return digest;
+        }
+
+        /**
+         * Return the PBKDF2 PRF for a digest code, or null if there is none.
+         */
+        public static AlgorithmIdentifier getPRF(int digest)
+        {
+            ASN1ObjectIdentifier oid = (ASN1ObjectIdentifier)prfOids.get(Integers.valueOf(digest));
+
+            return (oid == null) ? null : new AlgorithmIdentifier(oid);
+        }
+
         private static PBEParametersGenerator makePBEGenerator(int type, int hash)
         {
             PBEParametersGenerator  generator;
@@ -186,6 +267,59 @@ public interface PBE
         }
 
         /**
+         * Check an iteration count before it drives a derivation. The count usually arrives in an
+         * unauthenticated parameters field (PBES1, PKCS#12 PBE) and the KDF runs before anything can be
+         * verified, so an unbounded count is a CPU-exhaustion vector; the bound is
+         * {@link Properties#PBE_MAX_ITERATION_COUNT} (default 10,000,000), as for PBKDF2.
+         *
+         * @param iterationCount the iteration count to check.
+         * @return null if the count is acceptable, otherwise the reason it is not.
+         */
+        static String checkIterationCount(int iterationCount)
+        {
+            if (iterationCount < 0)
+            {
+                return "negative iteration count (" + iterationCount + ")";
+            }
+
+            int maxIT = Properties.asInteger(Properties.PBE_MAX_ITERATION_COUNT, 10000000);
+            if (iterationCount > maxIT)
+            {
+                return "iteration count (" + iterationCount + ") greater than " + maxIT;
+            }
+
+            return null;
+        }
+
+        /**
+         * Check the iteration count of a PBEParameterSpec before a Cipher or Mac derives from it.
+         *
+         * @param spec the parameter spec; anything other than a PBEParameterSpec is ignored.
+         * @throws InvalidAlgorithmParameterException if the iteration count is out of range.
+         */
+        static void checkIterationCount(AlgorithmParameterSpec spec)
+            throws InvalidAlgorithmParameterException
+        {
+            if (spec instanceof PBEParameterSpec)
+            {
+                String problem = checkIterationCount(((PBEParameterSpec)spec).getIterationCount());
+                if (problem != null)
+                {
+                    throw new InvalidAlgorithmParameterException(problem);
+                }
+            }
+        }
+
+        private static void validateIterationCount(int iterationCount)
+        {
+            String problem = checkIterationCount(iterationCount);
+            if (problem != null)
+            {
+                throw new IllegalArgumentException(problem);
+            }
+        }
+
+        /**
          * construct a key and iv (if necessary) suitable for use with a
          * Cipher.
          */
@@ -205,6 +339,13 @@ public interface PBE
             }
 
             PBEParameterSpec        pbeParam = (PBEParameterSpec)spec;
+
+            String problem = checkIterationCount(pbeParam.getIterationCount());
+            if (problem != null)
+            {
+                throw new InvalidAlgorithmParameterException(problem);
+            }
+
             PBEParametersGenerator  generator = makePBEGenerator(scheme, digest);
             byte[]                  key = pbeKey;
             CipherParameters        param;
@@ -259,6 +400,8 @@ public interface PBE
             }
     
             PBEParameterSpec        pbeParam = (PBEParameterSpec)spec;
+            validateIterationCount(pbeParam.getIterationCount());
+
             PBEParametersGenerator  generator = makePBEGenerator(pbeKey.getType(), pbeKey.getDigest());
             byte[]                  key = pbeKey.getEncoded();
             CipherParameters        param;
@@ -313,6 +456,8 @@ public interface PBE
             }
     
             PBEParameterSpec        pbeParam = (PBEParameterSpec)spec;
+            validateIterationCount(pbeParam.getIterationCount());
+
             PBEParametersGenerator  generator = makePBEGenerator(pbeKey.getType(), pbeKey.getDigest());
             byte[]                  key = pbeKey.getEncoded();
             CipherParameters        param;
@@ -335,6 +480,8 @@ public interface PBE
             int hash,
             int keySize)
         {
+            validateIterationCount(keySpec.getIterationCount());
+
             PBEParametersGenerator  generator = makePBEGenerator(type, hash);
             byte[]                  key;
             CipherParameters        param;
@@ -364,6 +511,8 @@ public interface PBE
             int keySize,
             int ivSize)
         {    
+            validateIterationCount(keySpec.getIterationCount());
+
             PBEParametersGenerator  generator = makePBEGenerator(type, hash);
             byte[]                  key;
             CipherParameters        param;
@@ -401,6 +550,8 @@ public interface PBE
             int keySize,
             PBEParameterSpec pbeSpec)
         {
+            validateIterationCount(pbeSpec.getIterationCount());
+
             PBEParametersGenerator  generator = makePBEGenerator(type, hash);
             CipherParameters        param;
     

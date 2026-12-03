@@ -14,6 +14,10 @@ import org.bouncycastle.crypto.util.SubjectPublicKeyInfoFactory;
 import org.bouncycastle.pqc.jcajce.interfaces.XMSSKey;
 import org.bouncycastle.util.Arrays;
 
+/**
+ * @deprecated use {@link org.bouncycastle.jcajce.provider.asymmetric.xmss.BCXMSSPublicKey} instead.
+ */
+@Deprecated
 public class BCXMSSPublicKey
     implements PublicKey, XMSSKey
 {

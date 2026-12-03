@@ -254,6 +254,9 @@ abstract class AEADBaseEngine
             dataLimitCounter.increment(npub.length);
         }
         reset(true);
+        // a zeroed tag of the right length until doFinal() computes the real one, so that
+        // getMac() reports the tag length from init onwards as the other AEAD ciphers do
+        mac = new byte[MAC_SIZE];
         if (initialAssociatedText != null)
         {
             processAADBytes(initialAssociatedText, 0, initialAssociatedText.length);
@@ -711,6 +714,7 @@ abstract class AEADBaseEngine
             boolean forEncryption = checkData(false);
             if (forEncryption)
             {
+                ensureSufficientOutputBuffer(output, outOff, 1);
                 this.len = 1;
                 singleByte[0] = input;
                 processBufferEncrypt(singleByte, 0, output, outOff);
@@ -720,6 +724,7 @@ abstract class AEADBaseEngine
             {
                 if (m_bufPos == MAC_SIZE)
                 {
+                    ensureSufficientOutputBuffer(output, outOff, 1);
                     this.len = 1;
                     processBufferDecrypt(m_buf, 0, output, outOff);
                     System.arraycopy(m_buf, 1, m_buf, 0, m_bufPos - 1);
@@ -746,6 +751,10 @@ abstract class AEADBaseEngine
             boolean forEncryption = checkData(false);
             if (forEncryption)
             {
+                if (len > 0)
+                {
+                    ensureSufficientOutputBuffer(output, outOff, len);
+                }
                 this.len = len;
                 processBufferEncrypt(input, inOff, output, outOff);
                 return len;
@@ -754,6 +763,11 @@ abstract class AEADBaseEngine
             {
                 // keep last mac size bytes
                 int available = Math.max(m_bufPos + len - MAC_SIZE, 0);
+                // checked before anything is written or buffered, and only when there is output
+                if (available > 0)
+                {
+                    ensureSufficientOutputBuffer(output, outOff, available);
+                }
                 int rlt = 0;
                 if (m_bufPos > 0)
                 {
@@ -767,7 +781,7 @@ abstract class AEADBaseEngine
                 if (available > 0)
                 {
                     this.len = available;
-                    processBufferDecrypt(input, inOff, output, outOff);
+                    processBufferDecrypt(input, inOff, output, outOff + rlt);
                     rlt += available;
                     len -= available;
                     inOff += available;
@@ -1055,7 +1069,7 @@ abstract class AEADBaseEngine
         resultLength = length + m_bufPos - (forEncryption ? 0 : MAC_SIZE);
         ensureSufficientOutputBuffer(output, outOff, resultLength - resultLength % BlockSize);
         resultLength = 0;
-        if (input == output && Arrays.segmentsOverlap(inOff, len, outOff, length))
+        if (input == output && Arrays.segmentsOverlap(inOff, len, outOff, length + m_bufPos))
         {
             input = new byte[len];
             System.arraycopy(output, inOff, input, 0, len);
@@ -1153,6 +1167,8 @@ abstract class AEADBaseEngine
         {
             if (!Arrays.constantTimeAreEqual(MAC_SIZE, mac, 0, m_buf, m_bufPos))
             {
+                // getMac() must not return the expected tag: it is a valid tag for the rejected input
+                mac = null;
                 if (decryptionFailureCounter != null && decryptionFailureCounter.increment())
                 {
                     throw new InvalidCipherTextException(algorithmName + " decryption failure limit exceeded");

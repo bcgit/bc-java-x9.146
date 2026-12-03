@@ -19,6 +19,10 @@ import org.bouncycastle.crypto.params.XMSSPublicKeyParameters;
 import org.bouncycastle.jcajce.provider.util.SecurityExceptions;
 import org.bouncycastle.pqc.jcajce.spec.XMSSParameterSpec;
 
+/**
+ * @deprecated use {@link org.bouncycastle.jcajce.provider.asymmetric.xmss.XMSSKeyPairGeneratorSpi} instead.
+ */
+@Deprecated
 public class XMSSKeyPairGeneratorSpi
     extends java.security.KeyPairGenerator
 {

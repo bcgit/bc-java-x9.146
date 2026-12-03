@@ -23,6 +23,10 @@ import org.bouncycastle.crypto.signers.XMSSMTSigner;
 import org.bouncycastle.jcajce.provider.util.SecurityExceptions;
 import org.bouncycastle.pqc.jcajce.interfaces.StateAwareSignature;
 
+/**
+ * @deprecated use {@link org.bouncycastle.jcajce.provider.asymmetric.xmss.XMSSMTSignatureSpi} instead.
+ */
+@Deprecated
 public class XMSSMTSignatureSpi
     extends Signature
     implements StateAwareSignature

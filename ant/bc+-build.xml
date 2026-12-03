@@ -661,6 +661,7 @@
                  <exclude name="**/*Test.java" />
                  <exclude name="**/*Tests.java" />
                  <exclude name="**/test/*.java" />
+                 <exclude name="**/test/**" />
              </fileset>
         </copy>
 
@@ -712,6 +713,7 @@
                  <exclude name="**/*Test.java" />
                  <exclude name="**/*Tests.java" />
                  <exclude name="**/test/*.java" />
+                 <exclude name="**/test/**" />
              </fileset>
         </copy>
 
@@ -771,7 +773,12 @@
              <fileset dir="${src.dir}">
                  <exclude name="**/*Test.java" />
                  <exclude name="**/*Tests.java" />
+                 <!-- test helpers that live in the org.bouncycastle.tls package to reach package-private
+                      members (the DTLS 1.3 *TestSupport classes); they reference excluded *Test classes
+                      and must not be swept into the provider jar -->
+                 <exclude name="**/*TestSupport.java" />
                  <exclude name="**/test/*.java" />
+                 <exclude name="**/test/**" />
                  <include name="org/bouncycastle/tls/**/*.java" />
                  <include name="org/bouncycastle/tls/**/*.properties" />
                  <include name="org/bouncycastle/jsse/**/*.java" />
@@ -818,6 +825,7 @@
                  <exclude name="**/*Test.java" />
                  <exclude name="**/*Tests.java" />
                  <exclude name="**/test/*.java" />
+                 <exclude name="**/test/**" />
                  <include name="org/bouncycastle/asn1/bsi/**" />
                  <include name="org/bouncycastle/asn1/cmc/**" />
                  <include name="org/bouncycastle/asn1/cmp/**" />
@@ -960,6 +968,7 @@
                  <exclude name="**/*Test.java" />
                  <exclude name="**/*Tests.java" />
                  <exclude name="**/test/*.java" />
+                 <exclude name="**/test/**" />
                  <!-- src.dir merges main and test sources, so test files are excluded by name; OpenPGPTestKeys lives in the main-namespace openpgp package and ends in Keys.java, matching none of the patterns above. -->
                  <exclude name="**/*TestKeys.java" />
              </fileset>
@@ -1012,9 +1021,14 @@
              <fileset dir="${src.dir}" includes="**/crypto/*/*Test.java" />
              <fileset dir="${src.dir}" includes="**/crypto/agreement/owl/*Test.java" />
              <fileset dir="${src.dir}" includes="org/bouncycastle/tls/SpreadCertificateStatusTest.java" />
+             <!-- package-level helper the tls.test DTLS 1.3 tests need (reaches package-private members);
+                  the bctls copy excludes every *TestSupport.java, so it has to come from here -->
+             <fileset dir="${src.dir}" includes="org/bouncycastle/tls/DTLS13KeyUpdateTestSupport.java" />
+             <fileset dir="${src.dir}" includes="org/bouncycastle/cert/dane/fetcher/JndiDANEFetcherFactoryTest.java" />
              <!-- main-namespace test fixture the bcpg copy now excludes; the openpgp.api tests resolve it from here -->
              <fileset dir="${src.dir}" includes="org/bouncycastle/openpgp/OpenPGPTestKeys.java" />
              <fileset dir="${src.dir}" includes="**/pqc/crypto/hqc/*Test.java" />
+             <fileset dir="${src.dir}" includes="**/pqc/crypto/ntruprime/*Test.java" />
              <fileset dir="${src.dir}" includes="**/pqc/math/ntru/*Test.java" />
              <fileset dir="${src.dir}" includes="**/tsp/*UnitTest.java" />
              <fileset dir="${src.dir}" includes="**/utiltest/*Test.java" />
@@ -1052,7 +1066,6 @@
              <fileset dir="${src.dir}" includes="**/*.message" />
         </copy>
 
-        <delete file="${test.target.src.dir}/org/bouncycastle/pqc/crypto/lms/AllTests.java" />
         <delete file="${test.target.src.dir}/org/bouncycastle/crypto/params/AllTests.java" />
         <delete file="${test.target.src.dir}/org/bouncycastle/crypto/signers/lms/AllTests.java" />
         <delete file="${test.target.src.dir}/org/bouncycastle/crypto/signers/xmss/AllTests.java" />
@@ -1060,6 +1073,7 @@
         <delete file="${test.target.src.dir}/org/bouncycastle/est/AllTests.java" />
         <delete file="${test.target.src.dir}/org/bouncycastle/gpg/keybox/AllTests.java" />
         <delete file="${test.target.src.dir}/org/bouncycastle/crypto/agreement/owl/AllTests.java" />
+        <delete file="${test.target.src.dir}/org/bouncycastle/crypto/kems/mlkem/AllTests.java" />
         <delete file="${test.target.src.dir}/org/bouncycastle/x509/CertPathReviewerMessages_de.properties" />
         <delete file="${test.target.src.dir}/org/bouncycastle/x509/CertPathReviewerMessages.properties" />
 
@@ -1093,12 +1107,15 @@
                 <path refid="project.classpath" /> 
                 <fileset dir="${artifacts.jars.dir}">
                     <include name="**/*.jar" />
+                    <!-- a release.debug build names its jars <module>-debug-jdk..., so each exclude is given in both forms -->
                     <exclude name="**/bcprov-jdk*.jar" />
+                    <exclude name="**/bcprov-debug-jdk*.jar" />
                     <exclude name="**/bcjmail-jdk*.jar" />
+                    <exclude name="**/bcjmail-debug-jdk*.jar" />
                 </fileset>
             </classpath>
             <sysproperty key="test.java.version.prefix" value="${env.JAVA_VERSION_PREFIX}" />
-            <!-- the PKCS#12 keystore writes with a 600,000 iteration PBE by default and BCFKS
+            <!-- the PKCS#12 keystore writes with a 300,000 iteration PBE by default and BCFKS
                  with a 51,200 iteration PBKDF2, several seconds per store; the tests are not
                  measuring the KDF, so write cheap files -->
             <sysproperty key="org.bouncycastle.pkcs12.store_it_count" value="4096" />
@@ -1129,10 +1146,11 @@
                 <fileset dir="${artifacts.jars.dir}">
                     <include name="**/*.jar" />
                     <exclude name="**/bcprov-jdk*.jar" />
+                    <exclude name="**/bcprov-debug-jdk*.jar" />
                 </fileset>
             </classpath>
 
-            <!-- the PKCS#12 keystore writes with a 600,000 iteration PBE by default and BCFKS
+            <!-- the PKCS#12 keystore writes with a 300,000 iteration PBE by default and BCFKS
                  with a 51,200 iteration PBKDF2, several seconds per store; the tests are not
                  measuring the KDF, so write cheap files -->
             <sysproperty key="org.bouncycastle.pkcs12.store_it_count" value="4096" />
@@ -1171,6 +1189,7 @@
                  <include name="org/bouncycastle/asn1/**/*.html" />
                  <include name="org/bouncycastle/pqc/**/*.html" />
                  <include name="org/bouncycastle/util/**/*.html" />
+                 <exclude name="**/test/**" />
              </fileset>
         </copy>
 
@@ -1210,6 +1229,7 @@
                  <include name="org/bouncycastle/asn1/**/*.html" />
                  <include name="org/bouncycastle/pqc/**/*.html" />
                  <include name="org/bouncycastle/util/**/*.html" />
+                 <exclude name="**/test/**" />
              </fileset>
         </copy>
 
@@ -1245,6 +1265,7 @@
         <copy todir="${mail.target.src.dir}">
              <fileset dir="${src.dir}">
                  <include name="org/bouncycastle/mail/**/*.html" />
+                 <exclude name="**/test/**" />
              </fileset>
         </copy>
 
@@ -1269,6 +1290,7 @@
         <copy todir="${jmail.target.src.dir}">
              <fileset dir="${src.dir}">
                  <include name="org/bouncycastle/jmail/**/*.html" />
+                 <exclude name="**/test/**" />
              </fileset>
         </copy>
 
@@ -1292,6 +1314,7 @@
              <fileset dir="${src.dir}">
                  <include name="org/bouncycastle/jsse/**/*.html" />
                  <include name="org/bouncycastle/tls/**/*.html" />
+                 <exclude name="**/test/**" />
              </fileset>
         </copy>
 
@@ -1346,6 +1369,7 @@
                 <include name="org/bouncycastle/asn1/est/**/*.html" />
                 <include name="org/bouncycastle/asn1/isismtt/**/*.html" />
                 <include name="org/bouncycastle/asn1/smime/**/*.html" />
+                 <exclude name="**/test/**" />
              </fileset>
         </copy>
 
@@ -1427,12 +1451,11 @@
     <target name="javadoc-pg" depends="initMacros">
         <copy todir="${pg.target.src.dir}">
              <fileset dir="${src.dir}">
-                 <include name="org/bouncycastle/gpg/**/test/*.java" />
-                 <include name="org/bouncycastle/bcpg/**/test/*.java" />
                  <include name="org/bouncycastle/apache/**/*.html" />
                  <include name="org/bouncycastle/openpgp/**/*.html" />
                  <include name="org/bouncycastle/gpg/**/*.html" />
                  <include name="org/bouncycastle/bcpg/**/*.html" />
+                 <exclude name="**/test/**" />
              </fileset>
         </copy>
 

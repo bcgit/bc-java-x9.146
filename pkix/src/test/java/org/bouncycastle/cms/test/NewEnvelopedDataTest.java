@@ -7,12 +7,14 @@ import java.math.BigInteger;
 import java.security.AlgorithmParameters;
 import java.security.GeneralSecurityException;
 import java.security.Key;
+import java.security.InvalidKeyException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.PrivateKey;
+import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Security;
 import java.security.cert.CertificateEncodingException;
@@ -22,6 +24,7 @@ import java.security.interfaces.ECPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -31,6 +34,8 @@ import java.util.Iterator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
+import javax.crypto.Cipher;
+import javax.crypto.KeyAgreement;
 import javax.crypto.spec.SecretKeySpec;
 
 import junit.framework.Assert;
@@ -46,8 +51,10 @@ import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.asn1.DERNull;
 import org.bouncycastle.asn1.DEROctetString;
+import org.bouncycastle.asn1.BERSequence;
 import org.bouncycastle.asn1.DERSequence;
 import org.bouncycastle.asn1.DERSet;
+import org.bouncycastle.asn1.ASN1Set;
 import org.bouncycastle.asn1.DERTaggedObject;
 import org.bouncycastle.asn1.DERUTF8String;
 import org.bouncycastle.asn1.bc.BCObjectIdentifiers;
@@ -60,8 +67,13 @@ import org.bouncycastle.asn1.cms.ContentInfo;
 import org.bouncycastle.asn1.cms.EncryptedContentInfo;
 import org.bouncycastle.asn1.cms.EnvelopedData;
 import org.bouncycastle.asn1.cms.GCMParameters;
+import org.bouncycastle.asn1.cms.KeyAgreeRecipientInfo;
 import org.bouncycastle.asn1.cms.OtherRecipientInfo;
+import org.bouncycastle.asn1.cms.RecipientEncryptedKey;
+import org.bouncycastle.asn1.cms.KeyTransRecipientInfo;
+import org.bouncycastle.asn1.cms.IssuerAndSerialNumber;
 import org.bouncycastle.asn1.cms.RecipientInfo;
+import org.bouncycastle.asn1.cms.RecipientIdentifier;
 import org.bouncycastle.asn1.cryptopro.CryptoProObjectIdentifiers;
 import org.bouncycastle.asn1.gm.GMObjectIdentifiers;
 import org.bouncycastle.asn1.kisa.KISAObjectIdentifiers;
@@ -69,9 +81,12 @@ import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
 import org.bouncycastle.asn1.ntt.NTTObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.PBKDF2Params;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.asn1.pkcs.RC2CBCParameter;
 import org.bouncycastle.asn1.rosstandart.RosstandartObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.cms.ecc.ECCCMSSharedInfo;
+import org.bouncycastle.asn1.cms.ecc.MQVuserKeyingMaterial;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
@@ -121,6 +136,7 @@ import org.bouncycastle.cms.jcajce.JceKeyTransRecipientInfoGenerator;
 import org.bouncycastle.cms.jcajce.JcePasswordEnvelopedRecipient;
 import org.bouncycastle.cms.jcajce.JcePasswordRecipientInfoGenerator;
 import org.bouncycastle.jcajce.spec.AEADParameterSpec;
+import org.bouncycastle.jcajce.spec.MQVParameterSpec;
 import org.bouncycastle.jce.ECGOST3410NamedCurveTable;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.jce.spec.ECNamedCurveGenParameterSpec;
@@ -130,6 +146,20 @@ import org.bouncycastle.operator.DefaultKemEncapsulationLengthProvider;
 import org.bouncycastle.operator.OutputEncryptor;
 import org.bouncycastle.operator.jcajce.JcaAlgorithmParametersConverter;
 import org.bouncycastle.pqc.jcajce.provider.BouncyCastlePQCProvider;
+import org.bouncycastle.test.TestResourceFinder;
+import org.bouncycastle.util.io.pem.PemReader;
+import org.bouncycastle.crypto.Digest;
+import org.bouncycastle.crypto.digests.SHA256Digest;
+import org.bouncycastle.crypto.digests.SHA1Digest;
+import org.bouncycastle.crypto.digests.SHA224Digest;
+import org.bouncycastle.crypto.digests.SHA384Digest;
+import org.bouncycastle.crypto.digests.SHA512Digest;
+import org.bouncycastle.crypto.generators.HKDFBytesGenerator;
+import org.bouncycastle.crypto.generators.KDF2BytesGenerator;
+import org.bouncycastle.crypto.params.HKDFParameters;
+import org.bouncycastle.crypto.params.KDFParameters;
+import org.bouncycastle.util.Pack;
+import org.bouncycastle.util.Properties;
 import org.bouncycastle.util.Strings;
 import org.bouncycastle.util.encoders.Base64;
 import org.bouncycastle.util.encoders.Hex;
@@ -657,6 +687,121 @@ public class NewEnvelopedDataTest
         junit.textui.TestRunner.run(NewEnvelopedDataTest.suite());
     }
 
+    private static RecipientInfo unverifiedKeyTransRecipient(X500Name issuer, BigInteger serial)
+    {
+        return new RecipientInfo(new KeyTransRecipientInfo(new RecipientIdentifier(new IssuerAndSerialNumber(issuer, serial)),
+            new AlgorithmIdentifier(PKCSObjectIdentifiers.rsaEncryption, DERNull.INSTANCE), new DEROctetString(new byte[0])));
+    }
+
+    private static byte[] unverifiedEnvelopedData(ASN1EncodableVector recipientInfos)
+        throws IOException
+    {
+        EncryptedContentInfo eci = new EncryptedContentInfo(CMSObjectIdentifiers.data,
+            new AlgorithmIdentifier(NISTObjectIdentifiers.id_aes128_CBC, new DEROctetString(new byte[16])), new DEROctetString(new byte[16]));
+        return new ContentInfo(CMSObjectIdentifiers.envelopedData, new EnvelopedData(null, new DERSet(recipientInfos), eci, (ASN1Set)null))
+            .getEncoded(ASN1Encoding.DER);
+    }
+
+    public void testReorderedRecipientIssuersStayLinear()
+        throws Exception
+    {
+        int n = 20000;
+        X500Name plain = CMSTestUtil.makeLargeName(n, false);
+
+        // the recipient store is built by the constructor, before any key is looked for
+        RecipientInformationStore recipients = new CMSEnvelopedData(reorderedRecipientsMessage(n)).getRecipientInfos();
+
+        assertEquals(2, recipients.size());
+        assertEquals(2, recipients.getRecipients(new KeyTransRecipientId(plain, BigInteger.ONE)).size());
+
+        final byte[] small = reorderedRecipientsMessage(n / 8);
+        final byte[] large = reorderedRecipientsMessage(n);
+        CMSTestUtil.assertLinearGrowth("CMSEnvelopedData", new CMSTestUtil.Timed()
+        {
+            public void run()
+                throws Exception
+            {
+                new CMSEnvelopedData(small);
+            }
+        }, new CMSTestUtil.Timed()
+        {
+            public void run()
+                throws Exception
+            {
+                new CMSEnvelopedData(large);
+            }
+        });
+
+        // the store compares issuer names on lookup, not when it is built, so the lookup is timed too
+        final RecipientInformationStore smallStore = new CMSEnvelopedData(small).getRecipientInfos();
+        final RecipientInformationStore largeStore = new CMSEnvelopedData(large).getRecipientInfos();
+        final KeyTransRecipientId smallRid = new KeyTransRecipientId(CMSTestUtil.makeLargeName(n / 8, false), BigInteger.ONE);
+        final KeyTransRecipientId largeRid = new KeyTransRecipientId(plain, BigInteger.ONE);
+        CMSTestUtil.assertLinearGrowth("getRecipients", new CMSTestUtil.Timed()
+        {
+            public void run()
+            {
+                smallStore.getRecipients(smallRid);
+            }
+        }, new CMSTestUtil.Timed()
+        {
+            public void run()
+            {
+                largeStore.getRecipients(largeRid);
+            }
+        });
+    }
+
+    private static byte[] reorderedRecipientsMessage(int n)
+        throws IOException
+    {
+        ASN1EncodableVector ris = new ASN1EncodableVector();
+        ris.add(unverifiedKeyTransRecipient(CMSTestUtil.makeLargeName(n, false), BigInteger.ONE));
+        ris.add(unverifiedKeyTransRecipient(CMSTestUtil.makeLargeName(n, true), BigInteger.ONE));
+        return unverifiedEnvelopedData(ris);
+    }
+
+    public void testCollidingRecipientIdsStayLinear()
+        throws Exception
+    {
+        int k = 16000;
+        X500Name issuer = new X500Name("CN=x");
+        RecipientInformationStore recipients = new CMSEnvelopedData(collidingRecipientsMessage(issuer, k)).getRecipientInfos();
+
+        assertEquals(k, recipients.size());
+        assertEquals(1, recipients.getRecipients(new KeyTransRecipientId(issuer, CMSTestUtil.collidingSerial(k))).size());
+        assertEquals(0, recipients.getRecipients(new KeyTransRecipientId(issuer, BigInteger.ONE)).size());
+
+        final byte[] small = collidingRecipientsMessage(issuer, k / 8);
+        final byte[] large = collidingRecipientsMessage(issuer, k);
+        CMSTestUtil.assertLinearGrowth("CMSEnvelopedData", new CMSTestUtil.Timed()
+        {
+            public void run()
+                throws Exception
+            {
+                new CMSEnvelopedData(small);
+            }
+        }, new CMSTestUtil.Timed()
+        {
+            public void run()
+                throws Exception
+            {
+                new CMSEnvelopedData(large);
+            }
+        });
+    }
+
+    private static byte[] collidingRecipientsMessage(X500Name issuer, int k)
+        throws IOException
+    {
+        ASN1EncodableVector ris = new ASN1EncodableVector();
+        for (int i = 1; i <= k; i++)
+        {
+            ris.add(unverifiedKeyTransRecipient(issuer, CMSTestUtil.collidingSerial(i)));
+        }
+        return unverifiedEnvelopedData(ris);
+    }
+
     public static Test suite()
         throws Exception
     {
@@ -757,6 +902,94 @@ public class NewEnvelopedDataTest
         {
             // expected
         }
+    }
+
+    /**
+     * RFC 5990 sec. 4: the KEM derives the key of the DEM's key-wrapping algorithm, so the keyLength
+     * in the RsaKemParameters is fixed by that algorithm. It used to be taken from the message and
+     * handed to the KDF as the number of bits to produce, so a few hundred bytes of CMS could ask for
+     * an arbitrary allocation - 2^26 octets exhausted a 64MiB heap, and 2^28 overflowed the bit count
+     * into a negative array size - with the length only checked once the derivation had been done.
+     */
+    public void testKTSKeyLengthMustMatchWrapAlgorithm()
+        throws Exception
+    {
+        byte[] data = "WallaWallaWashington".getBytes();
+
+        CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(new JceKTSKeyTransRecipientInfoGenerator(_reciCert, "AES", 128).setProvider(BC));
+
+        CMSEnvelopedData ed = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC).setProvider(BC).build());
+
+        RecipientInformation recipient = (RecipientInformation)ed.getRecipientInfos().getRecipients().iterator().next();
+        KeyTransRecipientId rid = (KeyTransRecipientId)recipient.getRID();
+
+        // the message as generated still recovers
+        assertTrue(Arrays.equals(data,
+            recipient.getContent(new JceKTSKeyTransEnvelopedRecipient(_reciKP.getPrivate(), rid).setProvider(BC))));
+
+        // the same message with only the declared key length rewritten does not
+        BigInteger[] lengths = new BigInteger[]{
+            BigInteger.valueOf(1048576), BigInteger.valueOf(67108864), BigInteger.valueOf(268435456) };
+
+        for (int i = 0; i != lengths.length; i++)
+        {
+            CMSEnvelopedData tampered = new CMSEnvelopedData(rewriteKTSKeyLength(ed.getEncoded(), lengths[i]));
+            RecipientInformation tamperedRecipient =
+                (RecipientInformation)tampered.getRecipientInfos().getRecipients().iterator().next();
+
+            try
+            {
+                tamperedRecipient.getContent(new JceKTSKeyTransEnvelopedRecipient(_reciKP.getPrivate(), rid).setProvider(BC));
+
+                fail("keyLength of " + lengths[i] + " accepted");
+            }
+            catch (CMSException e)
+            {
+                assertTrue(e.getMessage(), e.getMessage().indexOf("inconsistent with wrap algorithm") > 0);
+            }
+        }
+    }
+
+    private static byte[] rewriteKTSKeyLength(byte[] enc, BigInteger keyLength)
+        throws IOException
+    {
+        ContentInfo contentInfo = ContentInfo.getInstance(enc);
+        EnvelopedData env = EnvelopedData.getInstance(contentInfo.getContent());
+        KeyTransRecipientInfo ktri = KeyTransRecipientInfo.getInstance(
+            RecipientInfo.getInstance(env.getRecipientInfos().getObjectAt(0)).getInfo());
+
+        AlgorithmIdentifier keyEncAlg = ktri.getKeyEncryptionAlgorithm();
+        ASN1Sequence hybrid = ASN1Sequence.getInstance(keyEncAlg.getParameters());
+        AlgorithmIdentifier kem = AlgorithmIdentifier.getInstance(hybrid.getObjectAt(0));
+        ASN1Sequence kemParams = ASN1Sequence.getInstance(kem.getParameters());
+
+        ASN1EncodableVector newKemParams = new ASN1EncodableVector();
+        newKemParams.add(kemParams.getObjectAt(0));
+        newKemParams.add(new ASN1Integer(keyLength));
+
+        ASN1EncodableVector newHybrid = new ASN1EncodableVector();
+        newHybrid.add(new AlgorithmIdentifier(kem.getAlgorithm(), new DERSequence(newKemParams)));
+        newHybrid.add(hybrid.getObjectAt(1));
+
+        ASN1EncodableVector newKtri = new ASN1EncodableVector();
+        newKtri.add(ktri.getVersion());
+        newKtri.add(ktri.getRecipientIdentifier());
+        newKtri.add(new AlgorithmIdentifier(keyEncAlg.getAlgorithm(), new DERSequence(newHybrid)));
+        newKtri.add(ktri.getEncryptedKey());
+
+        ASN1EncodableVector recipients = new ASN1EncodableVector();
+        recipients.add(new DERSequence(newKtri));
+
+        ASN1EncodableVector newEnv = new ASN1EncodableVector();
+        newEnv.add(env.getVersion());
+        newEnv.add(new DERSet(recipients));
+        newEnv.add(env.getEncryptedContentInfo());
+
+        return new ContentInfo(contentInfo.getContentType(), new BERSequence(newEnv)).getEncoded();
     }
 
     public void testKTSKeyTransAllowedContentAlgorithms()
@@ -1765,6 +1998,352 @@ public class NewEnvelopedDataTest
         recData = recipient.getContent(new JceKeyTransEnvelopedRecipient(_reciKP.getPrivate()).setKeySizeValidation(true).setProvider(BC));
 
         assertEquals(true, Arrays.equals(data, recData));
+    }
+
+    public void testKEKWithHKDFKeySizeValidation()
+        throws Exception
+    {
+        byte[] data = "WallaWallaWashington".getBytes();
+        byte[] wrongSizeKey = new byte[32];   // 256 bits of keying material, content encryption algorithm says aes128-CBC
+
+        for (int i = 0; i != wrongSizeKey.length; i++)
+        {
+            wrongSizeKey[i] = (byte)i;
+        }
+
+        SecretKey kek = new SecretKeySpec(new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, "AES");
+        byte[] kekId = new byte[]{1, 2, 3, 4, 5};
+
+        CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(new JceKEKRecipientInfoGenerator(kekId, kek).setProvider(BC));
+
+        CMSEnvelopedData ed = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC)
+                .setEnableSha256HKdf(true)
+                .setProvider(BC).build(wrongSizeKey));
+
+        assertEquals(ed.getEncryptionAlgOID(), CMSObjectIdentifiers.id_alg_cek_hkdf_sha256.getId());
+        assertEquals(AlgorithmIdentifier.getInstance(ed.getContentEncryptionAlgorithm().getParameters()).getAlgorithm(), CMSAlgorithm.AES128_CBC);
+
+        RecipientInformation recipient = (RecipientInformation)ed.getRecipientInfos().getRecipients().iterator().next();
+
+        try
+        {
+            recipient.getContent(new JceKEKEnvelopedRecipient(kek).setKeySizeValidation(true).setProvider(BC));
+            fail("CEK size not matching content encryption algorithm not picked up");
+        }
+        catch (CMSException e)
+        {
+            assertEquals("Expected key size for algorithm OID not found in recipient.", e.getMessage());
+        }
+
+        // without key size validation the mismatched message still decrypts
+        byte[] recData = recipient.getContent(new JceKEKEnvelopedRecipient(kek).setKeySizeValidation(false).setProvider(BC));
+
+        assertEquals(true, Arrays.equals(data, recData));
+
+        // a CEK matching the content encryption algorithm passes validation
+        edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(new JceKEKRecipientInfoGenerator(kekId, kek).setProvider(BC));
+
+        ed = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC)
+                .setEnableSha256HKdf(true)
+                .setProvider(BC).build());
+
+        recipient = (RecipientInformation)ed.getRecipientInfos().getRecipients().iterator().next();
+
+        recData = recipient.getContent(new JceKEKEnvelopedRecipient(kek).setKeySizeValidation(true).setProvider(BC));
+
+        assertEquals(true, Arrays.equals(data, recData));
+    }
+
+    public void testKTSKeyTransWithHKDFKeySizeValidation()
+        throws Exception
+    {
+        byte[] data = "WallaWallaWashington".getBytes();
+        byte[] wrongSizeKey = new byte[32];   // 256 bits of keying material, content encryption algorithm says aes128-CBC
+
+        for (int i = 0; i != wrongSizeKey.length; i++)
+        {
+            wrongSizeKey[i] = (byte)i;
+        }
+
+        CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(new JceKTSKeyTransRecipientInfoGenerator(_reciCert, "AES", 128).setProvider(BC));
+
+        CMSEnvelopedData ed = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC)
+                .setEnableSha256HKdf(true)
+                .setProvider(BC).build(wrongSizeKey));
+
+        assertEquals(ed.getEncryptionAlgOID(), CMSObjectIdentifiers.id_alg_cek_hkdf_sha256.getId());
+        assertEquals(AlgorithmIdentifier.getInstance(ed.getContentEncryptionAlgorithm().getParameters()).getAlgorithm(), CMSAlgorithm.AES128_CBC);
+
+        RecipientInformation recipient = (RecipientInformation)ed.getRecipientInfos().getRecipients().iterator().next();
+        KeyTransRecipientId rid = (KeyTransRecipientId)recipient.getRID();
+
+        try
+        {
+            recipient.getContent(new JceKTSKeyTransEnvelopedRecipient(_reciKP.getPrivate(), rid).setKeySizeValidation(true).setProvider(BC));
+            fail("CEK size not matching content encryption algorithm not picked up");
+        }
+        catch (CMSException e)
+        {
+            assertEquals("Expected key size for algorithm OID not found in recipient.", e.getMessage());
+        }
+
+        // without key size validation the mismatched message still decrypts
+        byte[] recData = recipient.getContent(new JceKTSKeyTransEnvelopedRecipient(_reciKP.getPrivate(), rid).setKeySizeValidation(false).setProvider(BC));
+
+        assertEquals(true, Arrays.equals(data, recData));
+
+        // a CEK matching the content encryption algorithm passes validation
+        edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(new JceKTSKeyTransRecipientInfoGenerator(_reciCert, "AES", 128).setProvider(BC));
+
+        ed = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC)
+                .setEnableSha256HKdf(true)
+                .setProvider(BC).build());
+
+        recipient = (RecipientInformation)ed.getRecipientInfos().getRecipients().iterator().next();
+        rid = (KeyTransRecipientId)recipient.getRID();
+
+        recData = recipient.getContent(new JceKTSKeyTransEnvelopedRecipient(_reciKP.getPrivate(), rid).setKeySizeValidation(true).setProvider(BC));
+
+        assertEquals(true, Arrays.equals(data, recData));
+    }
+
+    public void testKEMWithHKDFKeySizeValidation()
+        throws Exception
+    {
+        byte[] data = "WallaWallaWashington".getBytes();
+        byte[] wrongSizeKey = new byte[32];   // 256 bits of keying material, content encryption algorithm says aes128-CBC
+
+        for (int i = 0; i != wrongSizeKey.length; i++)
+        {
+            wrongSizeKey[i] = (byte)i;
+        }
+
+        CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(new JceKEMRecipientInfoGenerator(_reciMLKem768Cert, CMSAlgorithm.AES256_WRAP)
+            .setKDF(CMSAlgorithm.SHA256_HKDF));
+
+        CMSEnvelopedData ed = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC)
+                .setEnableSha256HKdf(true)
+                .setProvider(BC).build(wrongSizeKey));
+
+        assertEquals(ed.getEncryptionAlgOID(), CMSObjectIdentifiers.id_alg_cek_hkdf_sha256.getId());
+        assertEquals(AlgorithmIdentifier.getInstance(ed.getContentEncryptionAlgorithm().getParameters()).getAlgorithm(), CMSAlgorithm.AES128_CBC);
+
+        RecipientInformation recipient = (RecipientInformation)ed.getRecipientInfos().getRecipients().iterator().next();
+
+        try
+        {
+            recipient.getContent(new JceKEMEnvelopedRecipient(_reciMLKem768KP.getPrivate()).setKeySizeValidation(true).setProvider(BC));
+            fail("CEK size not matching content encryption algorithm not picked up");
+        }
+        catch (CMSException e)
+        {
+            assertEquals("Expected key size for algorithm OID not found in recipient.", e.getMessage());
+        }
+
+        // without key size validation the mismatched message still decrypts
+        byte[] recData = recipient.getContent(new JceKEMEnvelopedRecipient(_reciMLKem768KP.getPrivate()).setKeySizeValidation(false).setProvider(BC));
+
+        assertEquals(true, Arrays.equals(data, recData));
+
+        // a CEK matching the content encryption algorithm passes validation
+        edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(new JceKEMRecipientInfoGenerator(_reciMLKem768Cert, CMSAlgorithm.AES256_WRAP)
+            .setKDF(CMSAlgorithm.SHA256_HKDF));
+
+        ed = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC)
+                .setEnableSha256HKdf(true)
+                .setProvider(BC).build());
+
+        recipient = (RecipientInformation)ed.getRecipientInfos().getRecipients().iterator().next();
+
+        recData = recipient.getContent(new JceKEMEnvelopedRecipient(_reciMLKem768KP.getPrivate()).setKeySizeValidation(true).setProvider(BC));
+
+        assertEquals(true, Arrays.equals(data, recData));
+    }
+
+    public void testKeyTransWithHKDFAllowedContentAlgorithms()
+        throws Exception
+    {
+        byte[] data = "WallaWallaWashington".getBytes();
+
+        CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(new JceKeyTransRecipientInfoGenerator(_reciCert).setProvider(BC));
+
+        CMSEnvelopedData ed = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES256_CBC)
+                .setEnableSha256HKdf(true)
+                .setProvider(BC).build());
+
+        assertEquals(ed.getEncryptionAlgOID(), CMSObjectIdentifiers.id_alg_cek_hkdf_sha256.getId());
+
+        RecipientInformation recipient = (RecipientInformation)ed.getRecipientInfos().getRecipients().iterator().next();
+
+        // the allowed set names the content-encryption algorithm carried by the key derivation
+        byte[] recData = recipient.getContent(new JceKeyTransEnvelopedRecipient(_reciKP.getPrivate()).setProvider(BC)
+            .setAllowedContentAlgorithms(Collections.singleton(CMSAlgorithm.AES256_CBC)));
+
+        assertEquals(true, Arrays.equals(data, recData));
+
+        // when the carried content-encryption algorithm is not in the allowed set, recovery is refused
+        try
+        {
+            recipient.getContent(new JceKeyTransEnvelopedRecipient(_reciKP.getPrivate()).setProvider(BC)
+                .setAllowedContentAlgorithms(Collections.singleton(CMSAlgorithm.AES128_CBC)));
+
+            fail("content recovered under a disallowed content-encryption algorithm");
+        }
+        catch (CMSAlgorithmNotAllowedException e)
+        {
+            assertEquals("content-encryption algorithm not in recipient's allowed set: " + CMSAlgorithm.AES256_CBC, e.getMessage());
+        }
+    }
+
+    public void testKeyTransWithHKDFMinimumTagSize()
+        throws Exception
+    {
+        byte[] data = "WallaWallaWashington".getBytes();
+
+        // a 96-bit (12-octet) GCM tag - valid under RFC 5084, but below a 128-bit floor
+        AlgorithmParameters algParams = AlgorithmParameters.getInstance("GCM", BC);
+        algParams.init(new AEADParameterSpec(new byte[12], 96));
+
+        OutputEncryptor enc = new JceCMSContentEncryptorBuilder(NISTObjectIdentifiers.id_aes128_GCM)
+            .setEnableSha256HKdf(true)
+            .setProvider(BC).setAlgorithmParameters(algParams).build();
+
+        CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(new JceKeyTransRecipientInfoGenerator(_reciCert).setProvider(BC));
+
+        CMSEnvelopedData ed = edGen.generate(new CMSProcessableByteArray(data), enc);
+
+        assertEquals(ed.getEncryptionAlgOID(), CMSObjectIdentifiers.id_alg_cek_hkdf_sha256.getId());
+
+        AlgorithmIdentifier contentAlgId = AlgorithmIdentifier.getInstance(ed.getContentEncryptionAlgorithm().getParameters());
+
+        assertEquals(NISTObjectIdentifiers.id_aes128_GCM, contentAlgId.getAlgorithm());
+        assertEquals(12, GCMParameters.getInstance(contentAlgId.getParameters()).getIcvLen());
+
+        RecipientInformation recipient = (RecipientInformation)ed.getRecipientInfos().getRecipients().iterator().next();
+
+        // a minimum at or below the actual tag size recovers as normal
+        byte[] recData = recipient.getContent(new JceKeyTransEnvelopedRecipient(_reciKP.getPrivate()).setProvider(BC)
+            .setMinimumTagSize(96));
+
+        assertEquals(true, Arrays.equals(data, recData));
+
+        // a minimum above the actual tag size is refused with CMSTagLengthException
+        try
+        {
+            recipient.getContent(new JceKeyTransEnvelopedRecipient(_reciKP.getPrivate()).setProvider(BC)
+                .setMinimumTagSize(128));
+
+            fail("content recovered under a tag shorter than the configured minimum");
+        }
+        catch (CMSTagLengthException e)
+        {
+            assertEquals("AEAD tag size 96 bits below required minimum 128 bits", e.getMessage());
+        }
+    }
+
+    public void testHKDFWithMalformedContentEncryptionAlgorithm()
+        throws Exception
+    {
+        byte[] data = "WallaWallaWashington".getBytes();
+
+        SecretKey kek = new SecretKeySpec(new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, "AES");
+        byte[] kekId = new byte[]{1, 2, 3, 4, 5};
+
+        CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(new JceKEKRecipientInfoGenerator(kekId, kek).setProvider(BC));
+
+        CMSEnvelopedData ed = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC)
+                .setEnableSha256HKdf(true)
+                .setProvider(BC).build());
+
+        // the key derivation is meant to carry the content-encryption AlgorithmIdentifier in its
+        // parameters, and every path that resolves it reports a message that carries nothing
+        // readable there as the CMSException getContent() declares
+        checkMalformedHKdf(ed, kek, new AlgorithmIdentifier(CMSObjectIdentifiers.id_alg_cek_hkdf_sha256),
+            "RFC 9709 key derivation names no content-encryption algorithm");
+
+        checkMalformedHKdf(ed, kek, new AlgorithmIdentifier(CMSObjectIdentifiers.id_alg_cek_hkdf_sha256, new ASN1Integer(7)),
+            "unable to read RFC 9709 content-encryption algorithm: unknown object in getInstance: org.bouncycastle.asn1.ASN1Integer");
+    }
+
+    private void checkMalformedHKdf(CMSEnvelopedData ed, SecretKey kek, AlgorithmIdentifier contentAlgorithm, String message)
+        throws Exception
+    {
+        EnvelopedData env = EnvelopedData.getInstance(ContentInfo.getInstance(ed.getEncoded()).getContent());
+        EncryptedContentInfo eci = env.getEncryptedContentInfo();
+
+        ContentInfo doctored = new ContentInfo(CMSObjectIdentifiers.envelopedData,
+            new EnvelopedData(env.getOriginatorInfo(), env.getRecipientInfos(),
+                new EncryptedContentInfo(eci.getContentType(), contentAlgorithm, eci.getEncryptedContent()),
+                env.getUnprotectedAttrs()));
+
+        CMSEnvelopedData malformed = new CMSEnvelopedData(doctored.getEncoded(ASN1Encoding.DER));
+
+        RecipientInformation recipient = (RecipientInformation)malformed.getRecipientInfos().getRecipients().iterator().next();
+
+        try
+        {
+            recipient.getContent(new JceKEKEnvelopedRecipient(kek).setProvider(BC));
+            fail("content recovered under an unreadable content-encryption algorithm");
+        }
+        catch (CMSException e)
+        {
+            assertEquals(message, e.getMessage());
+        }
+
+        try
+        {
+            recipient.getContent(new JceKEKEnvelopedRecipient(kek).setKeySizeValidation(true).setProvider(BC));
+            fail("content recovered under an unreadable content-encryption algorithm");
+        }
+        catch (CMSException e)
+        {
+            assertEquals(message, e.getMessage());
+        }
+
+        try
+        {
+            recipient.getContent(new JceKEKEnvelopedRecipient(kek).setProvider(BC)
+                .setAllowedContentAlgorithms(Collections.singleton(CMSAlgorithm.AES128_CBC)));
+            fail("content recovered under an unreadable content-encryption algorithm");
+        }
+        catch (CMSException e)
+        {
+            assertEquals(message, e.getMessage());
+        }
     }
 
     public void testKeyTransOAEPDefault()
@@ -3051,6 +3630,107 @@ public class NewEnvelopedDataTest
         confirmNumberRecipients(recipients, 2);
     }
 
+    /*
+     * The 1-pass ECMQV ephemeral key pair is shared by the recipients of one KeyAgreeRecipientInfo, but
+     * a generator reused for a second message must not send the same ephemeral key again.
+     */
+    public void testECMQVFreshEphemeralKeyPerMessage()
+        throws Exception
+    {
+        byte[] data = Hex.decode("504b492d4320434d5320456e76656c6f706564446174612053616d706c65");
+
+        JceKeyAgreeRecipientInfoGenerator recipientGenerator = new JceKeyAgreeRecipientInfoGenerator(CMSAlgorithm.ECMQV_SHA1KDF,
+            _origEcKP.getPrivate(), _origEcKP.getPublic(), CMSAlgorithm.AES128_WRAP).setProvider(BC);
+
+        recipientGenerator.addRecipient(_reciEcCert);
+        recipientGenerator.addRecipient(_reciEcCert2);
+
+        CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(recipientGenerator);
+
+        CMSEnvelopedData ed1 = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC).setProvider(BC).build());
+        CMSEnvelopedData ed2 = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC).setProvider(BC).build());
+
+        byte[] ephemeral1 = getMQVEphemeralPublicKey(ed1);
+        byte[] ephemeral2 = getMQVEphemeralPublicKey(ed2);
+
+        assertFalse("ephemeral key reused across messages", Arrays.equals(ephemeral1, ephemeral2));
+
+        confirmDataReceived(ed1.getRecipientInfos(), data, _reciEcCert, _reciEcKP.getPrivate(), BC);
+        confirmDataReceived(ed1.getRecipientInfos(), data, _reciEcCert2, _reciEcKP2.getPrivate(), BC);
+        confirmDataReceived(ed2.getRecipientInfos(), data, _reciEcCert, _reciEcKP.getPrivate(), BC);
+        confirmDataReceived(ed2.getRecipientInfos(), data, _reciEcCert2, _reciEcKP2.getPrivate(), BC);
+    }
+
+    /*
+     * RFC 5753 sec. 3.2.1: for 1-pass ECMQV the ukm (carrying the MQVuserKeyingMaterial) MUST be present, so a
+     * message without one is rejected with a specific error rather than a generic one.
+     */
+    public void testECMQVKeyAgreeWithoutUkm()
+        throws Exception
+    {
+        byte[] data = Hex.decode("504b492d4320434d5320456e76656c6f706564446174612053616d706c65");
+
+        CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
+
+        edGen.addRecipientInfoGenerator(new JceKeyAgreeRecipientInfoGenerator(CMSAlgorithm.ECMQV_SHA1KDF,
+            _origEcKP.getPrivate(), _origEcKP.getPublic(),
+            CMSAlgorithm.AES128_WRAP).addRecipient(_reciEcCert).setProvider(BC));
+
+        CMSEnvelopedData ed = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC).setProvider(BC).build());
+
+        // Rebuild the message with the (mandatory) ukm removed from the KeyAgreeRecipientInfo
+        ContentInfo contentInfo = ed.toASN1Structure();
+        EnvelopedData envelopedData = EnvelopedData.getInstance(contentInfo.getContent());
+        KeyAgreeRecipientInfo kari = KeyAgreeRecipientInfo.getInstance(
+            RecipientInfo.getInstance(envelopedData.getRecipientInfos().getObjectAt(0)).getInfo());
+        assertNotNull(kari.getUserKeyingMaterial());
+
+        KeyAgreeRecipientInfo strippedKari = new KeyAgreeRecipientInfo(kari.getOriginator(), null,
+            kari.getKeyEncryptionAlgorithm(), kari.getRecipientEncryptedKeys());
+        EnvelopedData strippedEnvelopedData = new EnvelopedData(envelopedData.getOriginatorInfo(),
+            new DERSet(new RecipientInfo(strippedKari)), envelopedData.getEncryptedContentInfo(),
+            envelopedData.getUnprotectedAttrs());
+        CMSEnvelopedData stripped = new CMSEnvelopedData(
+            new ContentInfo(contentInfo.getContentType(), strippedEnvelopedData));
+
+        RecipientInformation recipient =
+            (RecipientInformation)stripped.getRecipientInfos().getRecipients().iterator().next();
+
+        try
+        {
+            recipient.getContent(new JceKeyAgreeEnvelopedRecipient(_reciEcKP.getPrivate()).setProvider(BC));
+            fail("no exception");
+        }
+        catch (CMSException e)
+        {
+            assertEquals("User keying material must be present for MQV.", e.getMessage());
+            assertNull(e.getCause());
+        }
+    }
+
+    private static byte[] getMQVEphemeralPublicKey(CMSEnvelopedData ed)
+        throws IOException
+    {
+        EnvelopedData env = EnvelopedData.getInstance(ContentInfo.getInstance(ed.getEncoded()).getContent());
+        assertEquals(1, env.getRecipientInfos().size());
+
+        KeyAgreeRecipientInfo kari = KeyAgreeRecipientInfo.getInstance(
+            RecipientInfo.getInstance(env.getRecipientInfos().getObjectAt(0)).getInfo());
+        assertEquals(2, kari.getRecipientEncryptedKeys().size());
+
+        MQVuserKeyingMaterial ukm = MQVuserKeyingMaterial.getInstance(kari.getUserKeyingMaterial().getOctets());
+
+        return ukm.getEphemeralPublicKey().getPublicKeyData().getBytes();
+    }
+
     private static void confirmDataReceived(RecipientInformationStore recipients,
                                             byte[] expectedData, X509Certificate reciCert, PrivateKey reciPrivKey, String provider)
         throws CMSException, NoSuchProviderException, CertificateEncodingException, IOException
@@ -3089,6 +3769,364 @@ public class NewEnvelopedDataTest
         PrivateKey privKey = fact.generatePrivate(privSpec);
 
         verifyECMQVKeyAgreeVectors(privKey, "2.16.840.1.101.3.4.1.2", ecMQVKeyAgreeMsgAES128);
+    }
+
+    /**
+     * RFC 5753 sec. 3.2.2 / 3.2.3 fix the 1-Pass ECMQV KEK as KDF(Z, DER(ECC-CMS-SharedInfo)), with the addedukm
+     * (sec. 7.2) as the entityUInfo - exactly as for ECDH. From 1.53 to 1.86 both the sender and the receiver gave
+     * the KDF the raw addedukm instead, or nothing without one. This derives the KEK independently of the CMS
+     * code for every ECMQV scheme, with and without a ukm, unwraps the message's encryptedKey with it, and checks
+     * that the raw form no longer agrees with the message.
+     */
+    public void testECMQVKeyAgreeKek()
+        throws Exception
+    {
+        ASN1ObjectIdentifier[] kaOids = { CMSAlgorithm.ECMQV_SHA1KDF, CMSAlgorithm.ECMQV_SHA224KDF,
+            CMSAlgorithm.ECMQV_SHA256KDF, CMSAlgorithm.ECMQV_SHA384KDF, CMSAlgorithm.ECMQV_SHA512KDF };
+        byte[] ukm = Hex.decode("000102030405060708090a0b0c0d0e0f");
+
+        for (int i = 0; i != kaOids.length; i++)
+        {
+            doECMQVKekRound(kaOids[i], null);
+            doECMQVKekRound(kaOids[i], ukm);
+        }
+    }
+
+    private void doECMQVKekRound(ASN1ObjectIdentifier kaOid, byte[] ukm)
+        throws Exception
+    {
+        byte[] data = Hex.decode("504b492d4320434d5320456e76656c6f706564446174612053616d706c65");
+
+        JceKeyAgreeRecipientInfoGenerator recGen = new JceKeyAgreeRecipientInfoGenerator(kaOid,
+            _origEcKP.getPrivate(), _origEcKP.getPublic(), CMSAlgorithm.AES128_WRAP);
+
+        recGen.addRecipient(_reciEcCert).setProvider(BC);
+
+        if (ukm != null)
+        {
+            recGen.setUserKeyingMaterial(ukm);
+        }
+
+        CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
+        edGen.addRecipientInfoGenerator(recGen);
+
+        CMSEnvelopedData ed = edGen.generate(
+            new CMSProcessableByteArray(data),
+            new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES128_CBC).setProvider(BC).build());
+
+        RecipientInformationStore recipients = ed.getRecipientInfos();
+
+        confirmNumberRecipients(recipients, 1);
+        confirmDataReceived(recipients, data, _reciEcCert, _reciEcKP.getPrivate(), BC);
+
+        checkECMQVKek(ed, kaOid, _reciEcKP.getPrivate(), ukm);
+    }
+
+    private void checkECMQVKek(CMSEnvelopedData ed, ASN1ObjectIdentifier kaOid, PrivateKey reciPrivKey, byte[] ukm)
+        throws Exception
+    {
+        EnvelopedData env = EnvelopedData.getInstance(ContentInfo.getInstance(ed.getEncoded()).getContent());
+        KeyAgreeRecipientInfo kari = KeyAgreeRecipientInfo.getInstance(
+            RecipientInfo.getInstance(env.getRecipientInfos().getObjectAt(0)).getInfo());
+
+        MQVuserKeyingMaterial mqvUkm = MQVuserKeyingMaterial.getInstance(kari.getUserKeyingMaterial().getOctets());
+        if (ukm == null)
+        {
+            assertNull("addedukm present without a ukm", mqvUkm.getAddedukm());
+        }
+        else
+        {
+            assertTrue("ukm not carried as the addedukm", Arrays.equals(ukm, mqvUkm.getAddedukm().getOctets()));
+        }
+
+        AlgorithmIdentifier wrapAlg = AlgorithmIdentifier.getInstance(kari.getKeyEncryptionAlgorithm().getParameters());
+        byte[] encryptedKey = RecipientEncryptedKey.getInstance(
+            kari.getRecipientEncryptedKeys().getObjectAt(0)).getEncryptedKey().getOctets();
+
+        // the originator's static key is the originatorKey, its ephemeral key travels in the MQVuserKeyingMaterial
+        PublicKey origPubKey = originatorKey(kari, reciPrivKey);
+        PublicKey origEphKey = publicKeyFrom(mqvUkm.getEphemeralPublicKey().getPublicKeyData().getBytes(), reciPrivKey);
+
+        // Z, the raw shared secret: the receiver's static key stands in for its ephemeral one
+        KeyAgreement agreement = KeyAgreement.getInstance("ECMQV", BC);
+
+        agreement.init(reciPrivKey, new MQVParameterSpec(reciPrivKey, origEphKey));
+        agreement.doPhase(origPubKey, true);
+
+        byte[] z = agreement.generateSecret();
+
+        // SharedInfo, DER(ECC-CMS-SharedInfo) with the addedukm as entityUInfo and the KEK size as suppPubInfo
+        int kekBits = kekSize(wrapAlg);
+        byte[] sharedInfo = new ECCCMSSharedInfo(wrapAlg, ukm, Pack.intToBigEndian(kekBits)).getEncoded(ASN1Encoding.DER);
+
+        String label = kaOid + (ukm == null ? " without ukm" : " with ukm");
+
+        assertTrue(label + ": the KEK derived from ECC-CMS-SharedInfo does not open the message",
+            unwrapsWith(wrapAlg, deriveX963Kek(kaOid, z, sharedInfo, kekBits / 8), encryptedKey));
+        assertFalse(label + ": the KEK derived from the raw addedukm still opens the message",
+            unwrapsWith(wrapAlg, deriveX963Kek(kaOid, z, ukm, kekBits / 8), encryptedKey));
+    }
+
+    private PublicKey originatorKey(KeyAgreeRecipientInfo kari, PrivateKey reciPrivKey)
+        throws Exception
+    {
+        return publicKeyFrom(kari.getOriginator().getOriginatorKey().getPublicKeyData().getBytes(), reciPrivKey);
+    }
+
+    private PublicKey publicKeyFrom(byte[] point, PrivateKey reciPrivKey)
+        throws Exception
+    {
+        // the originator's keys are on the recipient's curve
+        AlgorithmIdentifier keyAlg = PrivateKeyInfo.getInstance(reciPrivKey.getEncoded()).getPrivateKeyAlgorithm();
+
+        return KeyFactory.getInstance("EC", BC).generatePublic(new X509EncodedKeySpec(
+            new SubjectPublicKeyInfo(keyAlg, point).getEncoded()));
+    }
+
+    private int kekSize(AlgorithmIdentifier wrapAlg)
+    {
+        ASN1ObjectIdentifier oid = wrapAlg.getAlgorithm();
+
+        if (oid.equals(CMSAlgorithm.AES128_WRAP))
+        {
+            return 128;
+        }
+        if (oid.equals(CMSAlgorithm.AES192_WRAP) || oid.equals(CMSAlgorithm.DES_EDE3_WRAP))
+        {
+            return 192;
+        }
+        if (oid.equals(CMSAlgorithm.AES256_WRAP))
+        {
+            return 256;
+        }
+        throw new IllegalArgumentException("unexpected wrap algorithm " + oid);
+    }
+
+    private byte[] deriveX963Kek(ASN1ObjectIdentifier kaOid, byte[] secret, byte[] sharedInfo, int kekLen)
+    {
+        Digest digest;
+
+        if (kaOid.equals(CMSAlgorithm.ECMQV_SHA1KDF) || kaOid.equals(CMSAlgorithm.ECDH_SHA1KDF) || kaOid.equals(CMSAlgorithm.ECCDH_SHA1KDF))
+        {
+            digest = new SHA1Digest();
+        }
+        else if (kaOid.equals(CMSAlgorithm.ECMQV_SHA224KDF) || kaOid.equals(CMSAlgorithm.ECDH_SHA224KDF) || kaOid.equals(CMSAlgorithm.ECCDH_SHA224KDF))
+        {
+            digest = new SHA224Digest();
+        }
+        else if (kaOid.equals(CMSAlgorithm.ECMQV_SHA256KDF) || kaOid.equals(CMSAlgorithm.ECDH_SHA256KDF) || kaOid.equals(CMSAlgorithm.ECCDH_SHA256KDF))
+        {
+            digest = new SHA256Digest();
+        }
+        else if (kaOid.equals(CMSAlgorithm.ECMQV_SHA384KDF) || kaOid.equals(CMSAlgorithm.ECDH_SHA384KDF) || kaOid.equals(CMSAlgorithm.ECCDH_SHA384KDF))
+        {
+            digest = new SHA384Digest();
+        }
+        else
+        {
+            digest = new SHA512Digest();
+        }
+
+        // the X9.63 KDF of SEC 1 sec. 3.6.1
+        KDF2BytesGenerator kdf = new KDF2BytesGenerator(digest);
+
+        kdf.init(new KDFParameters(secret, sharedInfo));
+
+        byte[] kek = new byte[kekLen];
+
+        kdf.generateBytes(kek, 0, kek.length);
+
+        return kek;
+    }
+
+    private boolean unwrapsWith(AlgorithmIdentifier wrapAlg, byte[] kek, byte[] encryptedKey)
+        throws Exception
+    {
+        boolean des = wrapAlg.getAlgorithm().equals(CMSAlgorithm.DES_EDE3_WRAP);
+        Cipher cipher = Cipher.getInstance(des ? "DESEDEWrap" : "AESWrap", BC);
+
+        cipher.init(Cipher.UNWRAP_MODE, new SecretKeySpec(kek, des ? "DESede" : "AES"));
+
+        try
+        {
+            return cipher.unwrap(encryptedKey, "AES", Cipher.SECRET_KEY) != null;
+        }
+        catch (InvalidKeyException e)
+        {
+            return false;
+        }
+    }
+
+    /**
+     * ECMQV messages from BC 1.53 to 1.86, whose KEK was derived from the raw addedukm (bc-test-data
+     * pkix/cms/mqv-legacy-kdf), are still read through the legacy retry, which
+     * Properties.CMS_ALLOW_LEGACY_KEYAGREE_KDF (default on) controls. With it off the RFC 5753 form is still
+     * accepted.
+     */
+    public void testECMQVKeyAgreeLegacyVectors()
+        throws Exception
+    {
+        String dir = "pkix/cms/mqv-legacy-kdf";
+        PrivateKey privKey = readPrivateKey(dir, "recipient_p384.pem");
+
+        String[] files = { "EnvelopedData_ECMQV-SHA1KDF_AES128_no-addedukm.pem", "EnvelopedData_ECMQV-SHA1KDF_AES128.pem",
+            "EnvelopedData_ECMQV-SHA256KDF_AES128_no-addedukm.pem", "EnvelopedData_ECMQV-SHA256KDF_AES128.pem" };
+        String[] kaOids = { "1.3.133.16.840.63.0.16", "1.3.133.16.840.63.0.16", "1.3.132.1.15.1", "1.3.132.1.15.1" };
+
+        byte[][] messages = new byte[files.length][];
+        for (int i = 0; i != files.length; i++)
+        {
+            messages[i] = readPemContent(dir, files[i]);
+
+            verifyECMQVKeyAgreeVectors(privKey, kaOids[i], "2.16.840.1.101.3.4.1.2", messages[i]);
+        }
+
+        System.setProperty(Properties.CMS_ALLOW_LEGACY_KEYAGREE_KDF, "false");
+        try
+        {
+            for (int i = 0; i != messages.length; i++)
+            {
+                try
+                {
+                    verifyECMQVKeyAgreeVectors(privKey, kaOids[i], "2.16.840.1.101.3.4.1.2", messages[i]);
+                    fail(files[i] + " accepted with the legacy retry disabled");
+                }
+                catch (CMSException e)
+                {
+                    assertEquals("key invalid in message.", e.getMessage());
+                }
+            }
+
+            // the RFC 5753 form (here with the NULL wrap parameters of RFC 3278) does not need the retry
+            verifyECMQVKeyAgreeVectors(privKey, "2.16.840.1.101.3.4.1.2", ecMQVKeyAgreeMsgAES128);
+        }
+        finally
+        {
+            System.getProperties().remove(Properties.CMS_ALLOW_LEGACY_KEYAGREE_KDF);
+        }
+    }
+
+    /**
+     * The RFC 5753 ECMQV samples in bc-test-data pkix/cms/mqv-ukm, generated by the fixed BC and shared with
+     * bc-csharp: each is decrypted, and its KEK re-derived independently from the originator keys the message
+     * carries.
+     */
+    public void testECMQVKeyAgreeUkmVectors()
+        throws Exception
+    {
+        String dir = "pkix/cms/mqv-ukm";
+        PrivateKey reciPriv = readPrivateKey(dir, "recipient_p256.pem");
+        byte[] ukm = Hex.decode("6a7e1b2c3d4f5061728394a5b6c7d8e9");
+
+        String[] files = { "EnvelopedData_ECMQV-SHA1KDF_AES128.pem", "EnvelopedData_ECMQV-SHA1KDF_AES128_no-addedukm.pem",
+            "EnvelopedData_ECMQV-SHA1KDF_DESEDE3.pem", "EnvelopedData_ECMQV-SHA256KDF_AES256.pem",
+            "EnvelopedData_ECMQV-SHA256KDF_AES256_no-addedukm.pem" };
+        ASN1ObjectIdentifier[] kaOids = { CMSAlgorithm.ECMQV_SHA1KDF, CMSAlgorithm.ECMQV_SHA1KDF, CMSAlgorithm.ECMQV_SHA1KDF,
+            CMSAlgorithm.ECMQV_SHA256KDF, CMSAlgorithm.ECMQV_SHA256KDF };
+        byte[][] ukms = { ukm, null, ukm, ukm, null };
+
+        for (int i = 0; i != files.length; i++)
+        {
+            CMSEnvelopedData ed = verifyKeyAgreeUkmVector(dir, files[i], kaOids[i], reciPriv);
+
+            checkECMQVKek(ed, kaOids[i], reciPriv, ukms[i]);
+        }
+    }
+
+    /**
+     * The RFC 5753 ECDH samples in bc-test-data pkix/cms/ecdh-ukm, generated by BC 1.86 and shared with
+     * bc-csharp: each is decrypted, and its KEK re-derived independently.
+     */
+    public void testECDHKeyAgreeUkmVectors()
+        throws Exception
+    {
+        String dir = "pkix/cms/ecdh-ukm";
+        PrivateKey reciPriv = readPrivateKey(dir, "recipient_p256.pem");
+        byte[] ukm = Hex.decode("6a7e1b2c3d4f5061728394a5b6c7d8e9");
+
+        String[] files = { "EnvelopedData_ECDH-SHA1KDF_AES128.pem", "EnvelopedData_ECDH-SHA1KDF_DESEDE3.pem",
+            "EnvelopedData_ECDH-SHA256KDF_AES256.pem", "EnvelopedData_ECCDH-SHA256KDF_AES128.pem" };
+        ASN1ObjectIdentifier[] kaOids = { CMSAlgorithm.ECDH_SHA1KDF, CMSAlgorithm.ECDH_SHA1KDF,
+            CMSAlgorithm.ECDH_SHA256KDF, CMSAlgorithm.ECCDH_SHA256KDF };
+
+        for (int i = 0; i != files.length; i++)
+        {
+            CMSEnvelopedData ed = verifyKeyAgreeUkmVector(dir, files[i], kaOids[i], reciPriv);
+
+            checkECDHKek(ed, kaOids[i], reciPriv, ukm);
+        }
+    }
+
+    private CMSEnvelopedData verifyKeyAgreeUkmVector(String dir, String file, ASN1ObjectIdentifier kaOid, PrivateKey reciPriv)
+        throws Exception
+    {
+        byte[] data = Hex.decode("504b492d4320434d5320456e76656c6f706564446174612053616d706c65");
+
+        CMSEnvelopedData ed = new CMSEnvelopedData(readPemContent(dir, file));
+
+        Collection c = ed.getRecipientInfos().getRecipients();
+        assertEquals(file, 1, c.size());
+
+        RecipientInformation recipient = (RecipientInformation)c.iterator().next();
+        assertEquals(file, kaOid.getId(), recipient.getKeyEncryptionAlgOID());
+
+        byte[] recData = recipient.getContent(new JceKeyAgreeEnvelopedRecipient(reciPriv).setProvider(BC));
+        assertTrue(file, Arrays.equals(data, recData));
+
+        return ed;
+    }
+
+    private static byte[] readPemContent(String dir, String file)
+        throws IOException
+    {
+        PemReader pemRd = new PemReader(new InputStreamReader(TestResourceFinder.findTestResource(dir, file)));
+        try
+        {
+            return pemRd.readPemObject().getContent();
+        }
+        finally
+        {
+            pemRd.close();
+        }
+    }
+
+    private static PrivateKey readPrivateKey(String dir, String file)
+        throws Exception
+    {
+        return KeyFactory.getInstance("EC", BC).generatePrivate(new PKCS8EncodedKeySpec(readPemContent(dir, file)));
+    }
+
+    private void checkECDHKek(CMSEnvelopedData ed, ASN1ObjectIdentifier kaOid, PrivateKey reciPrivKey, byte[] ukm)
+        throws Exception
+    {
+        EnvelopedData env = EnvelopedData.getInstance(ContentInfo.getInstance(ed.getEncoded()).getContent());
+        KeyAgreeRecipientInfo kari = KeyAgreeRecipientInfo.getInstance(
+            RecipientInfo.getInstance(env.getRecipientInfos().getObjectAt(0)).getInfo());
+
+        assertTrue("ukm not carried in the message", Arrays.equals(ukm, kari.getUserKeyingMaterial().getOctets()));
+
+        AlgorithmIdentifier wrapAlg = AlgorithmIdentifier.getInstance(kari.getKeyEncryptionAlgorithm().getParameters());
+        byte[] encryptedKey = RecipientEncryptedKey.getInstance(
+            kari.getRecipientEncryptedKeys().getObjectAt(0)).getEncryptedKey().getOctets();
+
+        // Z, the raw shared secret with the originator's (ephemeral) key
+        boolean cofactor = kaOid.equals(CMSAlgorithm.ECCDH_SHA1KDF) || kaOid.equals(CMSAlgorithm.ECCDH_SHA224KDF)
+            || kaOid.equals(CMSAlgorithm.ECCDH_SHA256KDF) || kaOid.equals(CMSAlgorithm.ECCDH_SHA384KDF)
+            || kaOid.equals(CMSAlgorithm.ECCDH_SHA512KDF);
+        KeyAgreement agreement = KeyAgreement.getInstance(cofactor ? "ECCDH" : "ECDH", BC);
+
+        agreement.init(reciPrivKey);
+        agreement.doPhase(originatorKey(kari, reciPrivKey), true);
+
+        byte[] z = agreement.generateSecret();
+
+        int kekBits = kekSize(wrapAlg);
+        byte[] sharedInfo = new ECCCMSSharedInfo(wrapAlg, ukm, Pack.intToBigEndian(kekBits)).getEncoded(ASN1Encoding.DER);
+
+        assertTrue(kaOid + ": the KEK derived from ECC-CMS-SharedInfo does not open the message",
+            unwrapsWith(wrapAlg, deriveX963Kek(kaOid, z, sharedInfo, kekBits / 8), encryptedKey));
+        assertFalse(kaOid + ": the KEK derived from the raw ukm still opens the message",
+            unwrapsWith(wrapAlg, deriveX963Kek(kaOid, z, ukm, kekBits / 8), encryptedKey));
     }
 
     public void testPasswordAES256()
@@ -4066,15 +5104,26 @@ public class NewEnvelopedDataTest
     public void testRFC8418X25519AndX448()
         throws Exception
     {
-        doRFC8418Round("X25519", CMSAlgorithm.ECDH_HKDF_SHA256);
-        doRFC8418Round("X25519", CMSAlgorithm.ECDH_HKDF_SHA384);
-        doRFC8418Round("X25519", CMSAlgorithm.ECDH_HKDF_SHA512);
-        doRFC8418Round("X448",   CMSAlgorithm.ECDH_HKDF_SHA256);
-        doRFC8418Round("X448",   CMSAlgorithm.ECDH_HKDF_SHA384);
-        doRFC8418Round("X448",   CMSAlgorithm.ECDH_HKDF_SHA512);
+        doRFC8418Round("X25519", CMSAlgorithm.ECDH_HKDF_SHA256, null);
+        doRFC8418Round("X25519", CMSAlgorithm.ECDH_HKDF_SHA384, null);
+        doRFC8418Round("X25519", CMSAlgorithm.ECDH_HKDF_SHA512, null);
+        doRFC8418Round("X448",   CMSAlgorithm.ECDH_HKDF_SHA256, null);
+        doRFC8418Round("X448",   CMSAlgorithm.ECDH_HKDF_SHA384, null);
+        doRFC8418Round("X448",   CMSAlgorithm.ECDH_HKDF_SHA512, null);
+
+        // with a ukm the KEK derivation is also checked against the RFC's own recipe: a round trip
+        // against ourselves cannot tell whether the ukm reached the HKDF salt
+        byte[] ukm = Hex.decode("cafed1ea0529");
+
+        doRFC8418Round("X25519", CMSAlgorithm.ECDH_HKDF_SHA256, ukm);
+        doRFC8418Round("X25519", CMSAlgorithm.ECDH_HKDF_SHA384, ukm);
+        doRFC8418Round("X25519", CMSAlgorithm.ECDH_HKDF_SHA512, ukm);
+        doRFC8418Round("X448",   CMSAlgorithm.ECDH_HKDF_SHA256, ukm);
+        doRFC8418Round("X448",   CMSAlgorithm.ECDH_HKDF_SHA384, ukm);
+        doRFC8418Round("X448",   CMSAlgorithm.ECDH_HKDF_SHA512, ukm);
     }
 
-    private void doRFC8418Round(String curve, ASN1ObjectIdentifier kaOid)
+    private void doRFC8418Round(String curve, ASN1ObjectIdentifier kaOid, byte[] ukm)
         throws Exception
     {
         byte[] data = Hex.decode("504b492d4320434d5320456e76656c6f706564446174612053616d706c65");
@@ -4085,11 +5134,19 @@ public class NewEnvelopedDataTest
 
         byte[] reciKeyId = new byte[]{1, 2, 3, 4, 5};
 
+        JceKeyAgreeRecipientInfoGenerator recGen =
+            new JceKeyAgreeRecipientInfoGenerator(kaOid, origKP.getPrivate(), origKP.getPublic(), CMSAlgorithm.AES128_WRAP);
+
+        recGen.addRecipient(reciKeyId, reciKP.getPublic());
+        recGen.setProvider(BC);
+
+        if (ukm != null)
+        {
+            recGen.setUserKeyingMaterial(ukm);
+        }
+
         CMSEnvelopedDataGenerator edGen = new CMSEnvelopedDataGenerator();
-        edGen.addRecipientInfoGenerator(
-            new JceKeyAgreeRecipientInfoGenerator(kaOid, origKP.getPrivate(), origKP.getPublic(), CMSAlgorithm.AES128_WRAP)
-                .addRecipient(reciKeyId, reciKP.getPublic())
-                .setProvider(BC));
+        edGen.addRecipientInfoGenerator(recGen);
 
         CMSEnvelopedData ed = edGen.generate(
             new CMSProcessableByteArray(data),
@@ -4105,6 +5162,84 @@ public class NewEnvelopedDataTest
         byte[] recData = recipient.getContent(
             new JceKeyAgreeEnvelopedRecipient(reciKP.getPrivate()).setProvider(BC));
         assertTrue(curve + "/" + kaOid + " mismatch", Arrays.equals(data, recData));
+
+        if (ukm != null)
+        {
+            checkRFC8418Kek(ed, curve, kaOid, reciKP.getPrivate(), origKP.getPublic(), ukm);
+        }
+    }
+
+    /**
+     * RFC 8418 sec. 2.2 fixes the KEK as
+     * <pre>
+     *     if ukm is provided, then salt = ukm, else salt is not provided
+     *     PRK = HKDF-Extract(salt, K)
+     *     KEK = HKDF-Expand(PRK, DER(ECC-CMS-SharedInfo), SizeInOctets(KEK))
+     * </pre>
+     * so a ukm is both the entityUInfo of the ECC-CMS-SharedInfo and the HKDF salt. This derives
+     * the KEK independently of the CMS code and unwraps the message's encryptedKey with it, and
+     * checks that the derivation leaving the salt out - which is what 1.86 produced - no longer
+     * agrees with the message.
+     */
+    private void checkRFC8418Kek(CMSEnvelopedData ed, String curve, ASN1ObjectIdentifier kaOid,
+        PrivateKey reciPrivKey, PublicKey origPubKey, byte[] ukm)
+        throws Exception
+    {
+        EnvelopedData env = EnvelopedData.getInstance(ContentInfo.getInstance(ed.getEncoded()).getContent());
+        KeyAgreeRecipientInfo kari = KeyAgreeRecipientInfo.getInstance(
+            RecipientInfo.getInstance(env.getRecipientInfos().getObjectAt(0)).getInfo());
+
+        assertTrue("ukm not carried in the message", Arrays.equals(ukm, kari.getUserKeyingMaterial().getOctets()));
+
+        AlgorithmIdentifier wrapAlg = AlgorithmIdentifier.getInstance(kari.getKeyEncryptionAlgorithm().getParameters());
+        byte[] encryptedKey = RecipientEncryptedKey.getInstance(
+            kari.getRecipientEncryptedKeys().getObjectAt(0)).getEncryptedKey().getOctets();
+
+        // K, the raw shared secret
+        KeyAgreement agreement = KeyAgreement.getInstance(curve, BC);
+
+        agreement.init(reciPrivKey);
+        agreement.doPhase(origPubKey, true);
+
+        byte[] k = agreement.generateSecret();
+
+        // info, DER(ECC-CMS-SharedInfo) with the ukm as entityUInfo and the KEK size as suppPubInfo
+        byte[] sharedInfo = new ECCCMSSharedInfo(wrapAlg, ukm, Pack.intToBigEndian(128)).getEncoded(ASN1Encoding.DER);
+
+        String label = curve + "/" + kaOid;
+
+        assertTrue(label + ": the KEK derived with salt = ukm does not open the message",
+            unwrapsWith(wrapAlg, deriveRFC8418Kek(kaOid, k, ukm, sharedInfo), encryptedKey));
+        assertFalse(label + ": the KEK derived with no salt still opens the message",
+            unwrapsWith(wrapAlg, deriveRFC8418Kek(kaOid, k, null, sharedInfo), encryptedKey));
+    }
+
+    private byte[] deriveRFC8418Kek(ASN1ObjectIdentifier kaOid, byte[] secret, byte[] salt, byte[] sharedInfo)
+    {
+        Digest digest;
+
+        if (kaOid.equals(CMSAlgorithm.ECDH_HKDF_SHA256))
+        {
+            digest = new SHA256Digest();
+        }
+        else if (kaOid.equals(CMSAlgorithm.ECDH_HKDF_SHA384))
+        {
+            digest = new SHA384Digest();
+        }
+        else
+        {
+            digest = new SHA512Digest();
+        }
+
+        HKDFBytesGenerator kdf = new HKDFBytesGenerator(digest);
+
+        kdf.init(new HKDFParameters(secret, salt, sharedInfo));
+
+        byte[] kek = new byte[16];
+
+        kdf.generateBytes(kek, 0, kek.length);
+
+        return kek;
     }
 
     private void verifyECKeyAgreeVectors(PrivateKey privKey, String wrapAlg, byte[] message)
@@ -4140,6 +5275,12 @@ public class NewEnvelopedDataTest
     private void verifyECMQVKeyAgreeVectors(PrivateKey privKey, String wrapAlg, byte[] message)
         throws CMSException, GeneralSecurityException
     {
+        verifyECMQVKeyAgreeVectors(privKey, "1.3.133.16.840.63.0.16", wrapAlg, message);
+    }
+
+    private void verifyECMQVKeyAgreeVectors(PrivateKey privKey, String keyAgreeAlg, String wrapAlg, byte[] message)
+        throws CMSException, GeneralSecurityException
+    {
         byte[] data = Hex.decode("504b492d4320434d5320456e76656c6f706564446174612053616d706c65");
 
         CMSEnvelopedData ed = new CMSEnvelopedData(message);
@@ -4155,7 +5296,7 @@ public class NewEnvelopedDataTest
         {
             RecipientInformation recipient = (RecipientInformation)it.next();
 
-            assertEquals("1.3.133.16.840.63.0.16", recipient.getKeyEncryptionAlgOID());
+            assertEquals(keyAgreeAlg, recipient.getKeyEncryptionAlgOID());
 
             byte[] recData = recipient.getContent(new JceKeyAgreeEnvelopedRecipient(privKey).setProvider(BC));
 

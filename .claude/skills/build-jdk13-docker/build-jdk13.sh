@@ -18,7 +18,8 @@ set -e
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
 # --- host paths (all bind-mounted read-only except the repo) -----------------
-BC_JAVA=${BC_JAVA:-/home/dgh/bc/git/repositories/bc-java}
+# Default to the checkout this skill lives in, so a worktree or a second clone needs no override.
+BC_JAVA=${BC_JAVA:-$(cd "$SCRIPT_DIR/../../.." && pwd)}
 # Resolve the /opt/jdk1.3.1 symlink to its real target so the mount is stable.
 JDK_HOST=${JDK_HOST:-$(readlink -f /opt/jdk1.3.1)}
 ANT_HOST=${ANT_HOST:-/opt/apache-ant-1.6.5}
@@ -31,8 +32,8 @@ IMAGE=${IMAGE:-bc-jdk13:etch}
 # bundled with the skill (it is a binary); located from common host spots, or
 # set ORO_JAR explicitly. Any jakarta-oro / oro 2.0.x jar works.
 if [ -z "$ORO_JAR" ]; then
-    for c in /home/dgh/.m2/repository/oro/oro/2.0.8/oro-2.0.8.jar \
-             /home/dgh/.m2/repository/oro/oro/2.0.7/oro-2.0.7.jar \
+    for c in $HOME/.m2/repository/oro/oro/2.0.8/oro-2.0.8.jar \
+             $HOME/.m2/repository/oro/oro/2.0.7/oro-2.0.7.jar \
              "$SCRIPT_DIR"/oro-*.jar "$SCRIPT_DIR"/jakarta-oro*.jar; do
         [ -e "$c" ] && { ORO_JAR=$c; break; }
     done
@@ -54,26 +55,26 @@ fi
 #     below (build/ is gitignored and gets wiped by `rm -rf build`, so this
 #     cannot be a one-off manual copy -- it has to happen every run).
 if [ -z "$XALAN_JAR" ]; then
-    for c in /home/dgh/.m2/repository/xalan/xalan/2.7.2/xalan-2.7.2.jar \
-             /home/dgh/.m2/repository/xalan/xalan/2.7.1/xalan-2.7.1.jar; do
+    for c in $HOME/.m2/repository/xalan/xalan/2.7.2/xalan-2.7.2.jar \
+             $HOME/.m2/repository/xalan/xalan/2.7.1/xalan-2.7.1.jar; do
         [ -e "$c" ] && { XALAN_JAR=$c; break; }
     done
 fi
 if [ -z "$SERIALIZER_JAR" ]; then
-    for c in /home/dgh/.m2/repository/xalan/serializer/2.7.2/serializer-2.7.2.jar \
-             /home/dgh/.m2/repository/xalan/serializer/2.7.1/serializer-2.7.1.jar; do
+    for c in $HOME/.m2/repository/xalan/serializer/2.7.2/serializer-2.7.2.jar \
+             $HOME/.m2/repository/xalan/serializer/2.7.1/serializer-2.7.1.jar; do
         [ -e "$c" ] && { SERIALIZER_JAR=$c; break; }
     done
 fi
 if [ -z "$XERCES_JAR" ]; then
-    for c in /home/dgh/.m2/repository/xerces/xercesImpl/2.8.1/xercesImpl-2.8.1.jar \
-             /home/dgh/.m2/repository/xerces/xercesImpl/2.9.1/xercesImpl-2.9.1.jar; do
+    for c in $HOME/.m2/repository/xerces/xercesImpl/2.8.1/xercesImpl-2.8.1.jar \
+             $HOME/.m2/repository/xerces/xercesImpl/2.9.1/xercesImpl-2.9.1.jar; do
         [ -e "$c" ] && { XERCES_JAR=$c; break; }
     done
 fi
 if [ -z "$XML_APIS_JAR" ]; then
-    for c in /home/dgh/.m2/repository/xml-apis/xml-apis/1.3.04/xml-apis-1.3.04.jar \
-             /home/dgh/.m2/repository/xml-apis/xml-apis/1.4.01/xml-apis-1.4.01.jar; do
+    for c in $HOME/.m2/repository/xml-apis/xml-apis/1.3.04/xml-apis-1.3.04.jar \
+             $HOME/.m2/repository/xml-apis/xml-apis/1.4.01/xml-apis-1.4.01.jar; do
         [ -e "$c" ] && { XML_APIS_JAR=$c; break; }
     done
 fi
@@ -133,7 +134,12 @@ fi
 #     because jvm.cfg already EXISTS in the ro JDK mount; docker cannot create a
 #     NEW mountpoint inside a ro mount (that is why oro goes to its own dir and
 #     is added with ant -lib, not dropped into the ro /opt/ant/lib).
-exec docker run --rm $TTY --platform linux/386 \
+#
+# The bc-test-data mount needs a mountpoint inside the bind-mounted repo, which docker creates as an empty,
+# root-owned bc-test-data directory and leaves behind. The host test runs' walk-up search would then find that
+# empty directory before the real sibling checkout, so it is removed again once the container has exited.
+status=0
+docker run --rm $TTY --platform linux/386 \
     --user "$(id -u):$(id -g)" \
     -e HOME=/tmp \
     -e JAVA_MAIL_HOME=/opt/javamail-1.3.1 \
@@ -154,4 +160,9 @@ exec docker run --rm $TTY --platform linux/386 \
     -v "$MAIL_HOST":/opt/javamail-1.3.1:ro \
     -v "$JAF_HOST":/opt/jaf-1.0.2:ro \
     $BC_TEST_DATA_MOUNT \
-    "$IMAGE" /bin/sh -c "$RUNCMD"
+    "$IMAGE" /bin/sh -c "$RUNCMD" || status=$?
+
+if [ -n "$BC_TEST_DATA_MOUNT" ]; then
+    rmdir "$BC_JAVA/bc-test-data" 2>/dev/null || true
+fi
+exit $status
