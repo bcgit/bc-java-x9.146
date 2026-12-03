@@ -206,3 +206,29 @@ CertificateVerify uses the alternative key). wolfSSL checks them under 1 as well
 - The Classic Certificates paragraph of sec. 6.1.1 no longer says what 0 / 6 mean with a chimera
   certificate (previously: the chimera extensions are ignored). BC treats a chimera certificate under
   0 / 6 as a classic one, native key only, as before.
+
+## 11. Separability (ballot comment #10): what a missing or PSK label must mean
+
+**Situation.** Ballot comment #10 asks whether the separable concatenation combiner of
+`chimera_hybrid (3)` / `related_certs_hybrid (5)` allows stripping attacks. It does not inside a
+handshake: the CKS label in the Certificate message is part of the transcript both halves sign. But an
+attacker who can forge one component (a CRQC against the classical half) need not strip anything. It
+only needs a relying party that accepts a single classical signature, and two such paths are not closed
+by the text: a Certificate with **no** CKS extension, and an **addpsk** label (6-11) when no external
+PSK was negotiated. Full analysis and tests: [X9146-STRIPPING-ANALYSIS.md](X9146-STRIPPING-ANALYSIS.md).
+
+**What the draft says.** Sec. 6.1 / 8.5 require the used value to be one the receiver advertised, and
+Table 3 reads no extension as `default (0)`. Neither says that an absent extension is subject to the
+"advertised" rule, nor that 6-11 require `tls_cert_with_extern_psk` to have been negotiated.
+
+**What BC does (since 2026-12-03).** Rejects, with `general_error`, a peer Certificate without the CKS
+extension when the local list left out `default (0)`, and an addpsk value when no external PSK was
+negotiated, on both authentication legs. An endpoint that sends no list still gets a classic handshake.
+Before, BC accepted both, and a relying party advertising only `{3}` (or only `{7}` with a PSK) was
+authenticated by an ECDSA signature alone.
+
+**Question for the group.** Could sec. 6.1 / 8.5 state both rules, and could the security
+considerations say that (a) the combiner is separable and the signed CKS label is what prevents
+stripping, (b) hybrid authentication protects only a relying party whose list excludes every
+single-algorithm value (0, 1, 2, and 6-11 without a PSK), and (c) a chimera certificate is a classical
+certificate to any relying party that accepts 0 or 1?

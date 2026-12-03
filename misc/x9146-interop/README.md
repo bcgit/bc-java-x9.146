@@ -9,7 +9,9 @@ Three things live here:
   against every server implementation, per bundle and per pair of CKS lists. See
   [Compatibility matrix](#compatibility-matrix). Sample output is in [`matrix/`](matrix/).
 - **Reports** - [WOLFSSL-DIVERGENCES.md](WOLFSSL-DIVERGENCES.md) (where wolfSSL 5.9.4 and the X9.146
-  draft differ on the wire), [X9-DISCUSSION.md](X9-DISCUSSION.md) (draft questions for the X9 group)
+  draft differ on the wire), [X9-DISCUSSION.md](X9-DISCUSSION.md) (draft questions for the X9 group),
+  [X9146-STRIPPING-ANALYSIS.md](X9146-STRIPPING-ANALYSIS.md) (ballot comment #10: separability and
+  stripping, with the attack tests)
   and [`toolchain/`](toolchain/README.md) (building wolfSSL and the x9pki tools, issuing bundles, and
   the certificate defects found on the way).
 
